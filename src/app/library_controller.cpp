@@ -36,6 +36,7 @@ LibraryController::LibraryController(QObject* parent) : QObject(parent) {
         scanner_ = std::make_unique<core::library::Scanner>(library_->dbFile());
         likesStore_ = std::make_unique<core::library::Likes>(library_->db());
         playlistsStore_ = std::make_unique<core::library::Playlists>(library_->db());
+        historyStore_ = std::make_unique<core::library::History>(library_->db());
         refreshFolders();
         refreshCounts();
         // After a database upgrade (or an interrupted scan) some tracks still wait to be grouped into works.

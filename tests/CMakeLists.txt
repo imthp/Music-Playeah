@@ -25,6 +25,8 @@ add_executable(core_tests
   test_list_diff.cpp
   test_playlists.cpp
   test_playlist_io.cpp
+  test_play_tracker.cpp
+  test_history.cpp
 )
 # mp_taglib: the library tests write tags into generated WAV files with TagLib itself.
 target_link_libraries(core_tests PRIVATE mp_core mp_options mp_taglib Catch2::Catch2WithMain)

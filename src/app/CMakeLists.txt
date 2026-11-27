@@ -14,6 +14,7 @@ qt_add_executable(music_playeah
   library_controller.cpp
   library_controller_browse.cpp
   library_controller_playlists.cpp
+  library_controller_history.cpp
   library_controller.hpp
   library_util.hpp
 )
@@ -187,6 +188,9 @@ set_source_files_properties(${MP_QML_DIR}/QueuePanel.qml PROPERTIES
 set_source_files_properties(${MP_QML_DIR}/PlaylistPage.qml PROPERTIES
   QT_RESOURCE_ALIAS PlaylistPage.qml
 )
+set_source_files_properties(${MP_QML_DIR}/StatsPage.qml PROPERTIES
+  QT_RESOURCE_ALIAS StatsPage.qml
+)
 
 qt_add_qml_module(music_playeah
   URI MusicPlayeah
@@ -236,6 +240,7 @@ qt_add_qml_module(music_playeah
     ${MP_QML_DIR}/Toast.qml
     ${MP_QML_DIR}/QueuePanel.qml
     ${MP_QML_DIR}/PlaylistPage.qml
+    ${MP_QML_DIR}/StatsPage.qml
 )
 
 qt_add_resources(music_playeah "fonts"

@@ -13,6 +13,7 @@
 #include <optional>
 #include <vector>
 
+#include "core/library/history.hpp"
 #include "core/library/library.hpp"
 #include "core/library/likes.hpp"
 #include "core/library/playlists.hpp"
@@ -56,6 +57,8 @@ class LibraryController : public QObject {
     Q_PROPERTY(int likesRevision READ likesRevision NOTIFY likesChanged)
     // Milestone 5: bumps whenever a playlist is created, renamed, deleted or its tracks change.
     Q_PROPERTY(int playlistsRevision READ playlistsRevision NOTIFY playlistsChanged)
+    // Milestone 6: bumps whenever a play is logged or taken out of the history.
+    Q_PROPERTY(int historyRevision READ historyRevision NOTIFY historyChanged)
 
 public:
     explicit LibraryController(QObject* parent = nullptr);
@@ -79,6 +82,7 @@ public:
     QString worksSummary() const { return worksSummary_; }
     int likesRevision() const { return likesRevision_; }
     int playlistsRevision() const { return playlistsRevision_; }
+    int historyRevision() const { return historyRevision_; }
 
     // Adds a music folder (from a FolderDialog) and scans it.
     Q_INVOKABLE void addFolder(const QUrl& folder);
@@ -190,7 +194,31 @@ public:
     Q_INVOKABLE QVariantMap importPlaylist(const QUrl& file);
     Q_INVOKABLE QVariantMap exportPlaylist(qlonglong id, const QUrl& file);
 
+    // ---- Milestone 6 (library_controller_history.cpp): play history and stats (SPEC §2, D63, D64).
+    // Writes one play (Player.playFinished, connected in main.cpp). Bumps historyRevision.
+    Q_INVOKABLE void logPlay(qlonglong trackId, qlonglong startedAt, qlonglong playedMs, bool completed);
+    // Takes one play out of the history. Bumps historyRevision.
+    Q_INVOKABLE bool removePlay(qlonglong playId);
+    // The history, newest first, `limit` rows after the row (beforeStartedAt, beforePlayId); 0, 0 = from the newest.
+    // Rows: {playId, trackId, startedAt, playedMs, completed, title, artist, album, albumId, artHash, durationMs, workId,
+    // missing}. Missing files stay in the history (D28).
+    Q_INVOKABLE QVariantList recentPlays(int limit, qlonglong beforeStartedAt, qlonglong beforePlayId);
+    // Everything the stats part of the page shows, for `period` "week" (the last 7 days, today included), "month" (30),
+    // "year" (365) or "all". Days start at local midnight. Result: {period, from, to, days, firstPlayAt, totals {listeningMs,
+    // plays, completed, artists, newArtists, days}, previous {listeningMs, plays} (the period of the same length just
+    // before; absent for "all"), streak {days, first, last ("YYYY-MM-DD")}, hours [24 × listening ms], artists [{id, name,
+    // plays, listeningMs}], albums [{id, title, artist, artHash, plays, listeningMs}], tracks [maps as albumTracks() with
+    // periodPlays, periodMs], works [{id, title, catalog, composer, listens, plays, listeningMs}], genres [{name, untagged,
+    // plays, listeningMs, share (0..1 of the period's listening time)}], timeline [{label, ms, today}] (listening time per
+    // day for week / month, per 7 days for year, per month for all time), timelineUnit ("day" / "week" / "month")}.
+    Q_INVOKABLE QVariantMap stats(const QString& period);
+    // The same period narrowed to plays that started between two local hours, both inclusive (20, 20 = 8-9 PM; 18, 23 =
+    // evening): {hourFrom, hourTo, totals {listeningMs, plays, artists, days}, share (of the whole period's listening
+    // time), artists (5), tracks (5, maps as in stats()), genres (4)}. Empty map for an invalid range. (D67)
+    Q_INVOKABLE QVariantMap hourStats(const QString& period, int hourFrom, int hourTo);
+
 signals:
+    void historyChanged();
     void playlistsChanged();
     void foldersChanged();
     void scanningChanged();
@@ -222,6 +250,8 @@ private:
     // need them, and loading groups every work.
     const std::vector<core::library::ComposerSummary>& composers();
     void setError(const QString& text);
+    // M6: ranked track ids -> playable track maps with periodPlays / periodMs, at most `limit`.
+    QVariantList rankedTrackRows(const std::vector<core::library::RankedTrack>& ranked, int limit);
 
     QString databasePath_;
     QStringList folders_;
@@ -240,6 +270,7 @@ private:
     QString worksSummary_;
     int likesRevision_ = 0;
     int playlistsRevision_ = 0;
+    int historyRevision_ = 0;
     QHash<qint64, qint64> likes_;  // likeKey(kind, id) -> liked_at; the whole table, it stays small
     std::unique_ptr<core::library::SearchIndex> searchIndex_;
     int searchIndexRevision_ = -1;  // `revision_` the index was built at
@@ -251,6 +282,7 @@ private:
     std::unique_ptr<core::library::Scanner> scanner_;
     std::unique_ptr<core::library::Likes> likesStore_;  // after library_: uses its connection
     std::unique_ptr<core::library::Playlists> playlistsStore_;
+    std::unique_ptr<core::library::History> historyStore_;
 };
 
 }  // namespace mp::app

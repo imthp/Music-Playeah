@@ -18,6 +18,7 @@
 
 #include "core/audio/engine.hpp"
 #include "core/playback/play_queue.hpp"
+#include "core/playback/play_tracker.hpp"
 #include "queue_model.hpp"
 
 namespace mp::app {
@@ -29,6 +30,8 @@ namespace mp::app {
 // add to queue, reorder; the end of the queue is a stop, D20). The engine only ever knows the current and the next track
 // (D24); this class asks the queue for the next one every time something changes.
 // `items`, `trackNames` and `currentIndex` describe the queue in play order (what plays next is what follows currentIndex).
+// Milestone 6: a core::playback::PlayTracker adds up how long each library track was heard; when it stops being the
+// audible track, a play that counts is announced with playFinished() (main.cpp hands it to Library.logPlay, D63).
 class Player : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -141,6 +144,9 @@ signals:
     void errorTextChanged();
     void shuffleChanged();
     void repeatChanged();
+    // A library track stopped being audible after enough of it was heard to count as a play (D63). `startedAt` is
+    // Unix seconds, `playedMs` the time heard; `completed` = it reached its end by itself (not skipped or stopped).
+    void playFinished(qlonglong trackId, qlonglong startedAt, qlonglong playedMs, bool completed);
 
 private:
     class Listener;
@@ -175,9 +181,12 @@ private:
     void saveModes() const;
     core::audio::TrackRequest request(std::uint64_t uid, std::uint64_t* ticketOut);
     void setError(const QString& text);
+    // Ends the tracked play (if any) and announces it when it counts.
+    void finishPlay(bool completed);
 
     QString folder_;
     core::playback::PlayQueue queue_;
+    core::playback::PlayTracker tracker_;  // the audible track's heard time (M6)
     QHash<std::uint64_t, Entry> entries_;  // by queue uid
     std::uint64_t nextUid_ = 1;
     // The engine's track ids are tickets, one per time a track is handed over, so the same queue item can be asked for

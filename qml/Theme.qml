@@ -17,6 +17,7 @@ QtObject {
     readonly property color borderButton: "#3A3A42"
     readonly property color chipBorder: "#2E2E35"
     readonly property color track: "#2E2E35"
+    readonly property color divider: "#1A1A1F"          // hairlines between rows on a page without cards (History & Stats)
 
     // Text
     readonly property color textPrimary: "#F4F4F5"

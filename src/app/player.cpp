@@ -1,6 +1,8 @@
 #include "player.hpp"
 
 #include <QCollator>
+#include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QDirListing>
 #include <QFileInfo>
@@ -156,6 +158,11 @@ Player::Player(QObject* parent)
     pollTimer_.setInterval(100);  // SPEC §4: position updates ~10 per second
     connect(&pollTimer_, &QTimer::timeout, this, &Player::poll);
     pollTimer_.start();
+
+    // Quitting in the middle of a track still logs it (while QML and the library are alive to receive it).
+    if (auto* app = QCoreApplication::instance()) {
+        connect(app, &QCoreApplication::aboutToQuit, this, [this] { finishPlay(false); });
+    }
 }
 
 Player::~Player() {
@@ -356,6 +363,7 @@ void Player::playUid(std::uint64_t uid) {
     if (!entries_.contains(uid)) {
         return;
     }
+    finishPlay(false);  // whatever was audible was cut short by this "play now"
     queue_.jumpTo(uid);
     atEnd_ = false;
     tickets_.clear();  // events of whatever played before are of no interest now
@@ -392,6 +400,7 @@ void Player::next() {
     if (const auto n = queue_.advance(false)) {
         playUid(n->uid);
     } else {
+        finishPlay(false);
         engine_->stop();  // end of the queue is a stop (D20)
         atEnd_ = true;
     }
@@ -408,10 +417,14 @@ void Player::previous() {
     }
 }
 
-void Player::stop() { engine_->stop(); }
+void Player::stop() {
+    finishPlay(false);
+    engine_->stop();
+}
 
 void Player::seek(qint64 ms) {
     engine_->seek(ms);
+    tracker_.seeked();
     positionMs_ = std::clamp<qint64>(ms, 0, durationMs_ > 0 ? durationMs_ : ms);  // instant feedback
     emit positionChanged();
 }
@@ -551,6 +564,10 @@ void Player::handleTrackStarted(std::uint64_t ticket) {
     if (!entries_.contains(uid)) {
         return;
     }
+    // The track before this one is over: it ran into this one by itself (the gapless hand-over) or was replaced.
+    if (tracker_.active() && tracker_.ticket() != ticket) {
+        finishPlay(ticket == queuedTicket_);
+    }
     if (ticket == queuedTicket_) {
         // Playback crossed into the track we gave the engine as "next": the queue moves on to it. Items skipped
         // because they could not be opened sit in between, so step until the queue is there.
@@ -586,6 +603,15 @@ void Player::handleTrackStarted(std::uint64_t ticket) {
     const bool known = status.hasTrack && status.trackId == ticket;
     badge_ = known ? QString::fromStdString(core::formatBadge(status.info)) : QString();
     signalPath_ = known ? describeSignalPath(status.info, engine_->outputRate(), engine_->deviceName()) : QVariantList{};
+    if (tracker_.ticket() != ticket) {
+        const QVariantMap& item = entries_.value(uid).item;  // empty for folder playback: not tracked
+        qint64 duration = item.value(QStringLiteral("durationMs")).toLongLong();
+        if (duration <= 0 && known) {
+            duration = status.durationMs;
+        }
+        tracker_.start(ticket, item.value(QStringLiteral("id")).toLongLong(), duration, QDateTime::currentSecsSinceEpoch(),
+                       known ? status.positionMs : 0);
+    }
     emit currentChanged();
     refreshNext();  // keeps one track of look-ahead for gapless playback
 }
@@ -598,6 +624,9 @@ void Player::handleStateChanged(PlaybackState state) {
 void Player::handleEndOfQueue() {
     // The event travelled from the engine thread: only believe it if nothing was started since.
     atEnd_ = engine_->status().state == PlaybackState::Stopped;
+    if (atEnd_) {
+        finishPlay(true);  // the last track played to its end
+    }
     poll();
 }
 
@@ -637,6 +666,9 @@ void Player::handleError(std::uint64_t ticket, const QString& message) {
 
 void Player::poll() {
     const auto s = engine_->status();
+    if (s.hasTrack) {
+        tracker_.tick(s.trackId, s.positionMs, s.state == PlaybackState::Playing);
+    }
     if (s.state != state_) {
         state_ = s.state;
         emit stateChanged();
@@ -702,6 +734,12 @@ TrackRequest Player::request(std::uint64_t uid, std::uint64_t* ticketOut) {
         *ticketOut = ticket;
     }
     return TrackRequest{ticket, entries_.value(uid).path.toUtf8().toStdString()};
+}
+
+void Player::finishPlay(bool completed) {
+    if (const auto play = tracker_.finish(completed)) {
+        emit playFinished(play->trackId, play->startedAt, play->playedMs, play->completed);
+    }
 }
 
 void Player::setError(const QString& text) {

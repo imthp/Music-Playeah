@@ -45,7 +45,9 @@ Item {
         "file": "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5",
         "more": "M12 12h.01M19 12h.01M5 12h.01",
         "bars": "M5 20v-6M10 20V8M15 20v-9M20 20v-4",
-        "addQueue": "M3 6h12M3 12h12M3 18h7M17 14v8M13 18h8"
+        "addQueue": "M3 6h12M3 12h12M3 18h7M17 14v8M13 18h8",
+        "clock": "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
+        "calendar": "M4 5h16v16H4zM4 10h16M8 3v4M16 3v4"
     })
 
     implicitWidth: size

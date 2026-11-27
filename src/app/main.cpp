@@ -57,6 +57,15 @@ int main(int argc, char* argv[]) {
         QObject::connect(library, &mp::app::LibraryController::revisionChanged, library, warm);
     }
 
+    // Play history (milestone 6, D63): the player decides what counts as a play, the library stores it.
+    {
+        auto* library = engine.singletonInstance<mp::app::LibraryController*>("MusicPlayeah", "Library");
+        auto* player = engine.singletonInstance<mp::app::Player*>("MusicPlayeah", "Player");
+        if (library && player) {
+            QObject::connect(player, &mp::app::Player::playFinished, library, &mp::app::LibraryController::logPlay);
+        }
+    }
+
     // Milestone 2 test aid: `music_playeah.exe "D:\Music\Some Album"` opens and plays that folder
     // (or a file, starting there). Handy as the debug command-line argument in VS / VS Code.
     const QStringList args = QCoreApplication::arguments();

@@ -4,7 +4,7 @@ import QtQuick.Dialogs
 import MusicPlayeah
 
 // Application shell (milestone 4): sidebar | page, player bar below.
-// Pages built so far: Albums, Album, Artist, Composer, Work, Liked, Search, Playlist (M5). The queue is a panel on the right (QueuePanel). Settings shows the milestone 3a library page (watched folders, scanning) until M10.
+// Pages built so far: Albums, Album, Artist, Composer, Work, Liked, Search, Playlist (M5), History & Stats (M6). The queue is a panel on the right (QueuePanel). Settings shows the milestone 3a library page (watched folders, scanning) until M10.
 // Pages not built yet show a placeholder. Keys: Space play/pause · M mute · Left/Right seek 5 s · Ctrl+Left/Right previous/next · Ctrl+K search.
 Window {
     id: root
@@ -42,7 +42,7 @@ Window {
     property var history: []
 
     function snapshot() {
-        const labels = { albums: "Albums", settings: "Settings", liked: "Liked", search: "Search" };
+        const labels = { albums: "Albums", settings: "Settings", liked: "Liked", search: "Search", stats: "History & Stats" };
         return {
             page: page, albumId: albumId, personKind: personKind, personName: personName,
             workId: focusWorkId, workPage: workPageId, albumWork: albumWorkId, query: searchQuery, playlist: playlistId,
@@ -137,7 +137,7 @@ Window {
     }
     readonly property var placeholders: ({
         artists: "Artists", songs: "Songs", composers: "Composers",
-        foryou: "For You", stats: "History & Stats"
+        foryou: "For You"
     })
 
     // Keyboard focus (PROGRESS 4b bug): a search field keeps the keys only while you are typing in it. Clicking
@@ -256,6 +256,15 @@ Window {
                 LikedPage {
                     anchors.fill: parent
                     visible: root.page === "liked"
+                    onAlbumClicked: (album) => root.openAlbum(album.id)
+                    onArtistClicked: (name) => root.openPerson("artist", name)
+                    onComposerClicked: (name) => root.openPerson("composer", name)
+                    onWorkClicked: (workId) => root.openWork(workId)
+                    onSearchRequested: (text) => root.openSearch(text)
+                }
+                StatsPage {
+                    anchors.fill: parent
+                    visible: root.page === "stats"
                     onAlbumClicked: (album) => root.openAlbum(album.id)
                     onArtistClicked: (name) => root.openPerson("artist", name)
                     onComposerClicked: (name) => root.openPerson("composer", name)
