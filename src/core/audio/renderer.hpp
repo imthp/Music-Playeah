@@ -8,8 +8,8 @@
 
 namespace mp::core::audio {
 
-// Slider position (0..1) to amplitude. A cubic curve sounds roughly even across the slider;
-// a linear one does almost nothing in the top half. 1.0 maps to exactly 1.0, so at full volume
+// Slider position (0..1) to amplitude: squared (D62), so 50 % = -12 dB and 30 % = -21 dB. A linear curve does almost
+// nothing in the top half; the earlier cubic one made the bottom third nearly silent (30 % = -31 dB). 1.0 maps to exactly 1.0, so at full volume
 // the samples pass through unchanged (keeps the door open for bit-perfect output, SPEC §5).
 float volumeToGain(float volume) noexcept;
 

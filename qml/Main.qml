@@ -5,7 +5,7 @@ import MusicPlayeah
 
 // Application shell (milestone 4): sidebar | page, player bar below.
 // Pages built so far: Albums, Album, Artist, Composer, Work, Liked, Search, Playlist (M5). The queue is a panel on the right (QueuePanel). Settings shows the milestone 3a library page (watched folders, scanning) until M10.
-// Pages not built yet show a placeholder. Keys: Space play/pause · Left/Right seek 5 s · Ctrl+Left/Right previous/next · Ctrl+K search.
+// Pages not built yet show a placeholder. Keys: Space play/pause · M mute · Left/Right seek 5 s · Ctrl+Left/Right previous/next · Ctrl+K search.
 Window {
     id: root
     width: 1440
@@ -150,6 +150,8 @@ Window {
     onNowPlayingOpenChanged: releaseTextFocus()
 
     Shortcut { sequence: "Space"; onActivated: Player.playPause() }
+    // Like Space, a focused text field keeps the letter (it takes the key before shortcuts), so typing "m" never mutes.
+    Shortcut { sequence: "M"; onActivated: Player.toggleMute() }
     // The track menu has its own Esc (TrackMenu.qml); two enabled shortcuts on one key would be ambiguous.
     Shortcut {
         sequence: "Esc"

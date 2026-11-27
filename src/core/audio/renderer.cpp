@@ -8,7 +8,7 @@ namespace mp::core::audio {
 
 float volumeToGain(float volume) noexcept {
     const float v = std::clamp(volume, 0.0f, 1.0f);
-    return v * v * v;
+    return v * v;  // squared (D62): 30 % = -21 dB, 50 % = -12 dB
 }
 
 Renderer::Renderer(FrameRing& ring, int sampleRate, double rampMs, double prerollMs)

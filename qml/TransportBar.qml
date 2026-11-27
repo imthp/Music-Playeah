@@ -6,7 +6,7 @@ import "WorkTitles.js" as WorkTitles
 // Bottom player bar (D43, D44), measured from design/mockups/M4-*.dc.html:
 //   107 px tall, padding 0 28, three columns. Left: 72 px cover, 16 gap, text lines 3 px apart.
 //   Center (max 600): buttons 44 px (play 48) with 16 px gaps; 12 px below, the progress row (time · 10 · line · 10 · time).
-//   Right: heart, queue, volume icon, 120 px volume line, 12 px gaps.
+//   Right: heart, queue, volume icon (click: mute / unmute; M), 120 px volume line (drag or wheel; unmutes), 12 px gaps.
 // Same sizes at every window size (ui = 1). Growing with the window looked too big full screen; px() stays so a factor can come back.
 // Every row centers its items vertically (a plain Row aligns tops, which put small buttons higher than the play button).
 Rectangle {
@@ -221,13 +221,66 @@ Rectangle {
             onClicked: trackLike.toggle()
         }
         RoundButton { anchors.verticalCenter: parent.verticalCenter; icon: "queue"; tint: bar.queueOpen ? Theme.accent : Theme.textSecondary; onClicked: bar.queueToggled() }
-        Icon { anchors.verticalCenter: parent.verticalCenter; name: "volume"; size: bar.px(18); color: Theme.textSecondary }
+        // Mute: click the speaker (or press M). The line keeps the level you return to, dimmed while muted.
+        Item {
+            id: muteButton
+            anchors.verticalCenter: parent.verticalCenter
+            width: bar.px(32); height: bar.px(32)
+            readonly property string tip: Player.muted ? "Unmute" : "Mute"
+            Accessible.role: Accessible.Button
+            Accessible.name: tip
+            Accessible.onPressAction: Player.toggleMute()
+            Rectangle { anchors.fill: parent; radius: width / 2; color: muteMouse.containsMouse ? Theme.rowHover : "transparent" }
+            Icon {
+                anchors.centerIn: parent
+                name: Player.muted ? "volume-mute" : "volume"
+                size: bar.px(18)
+                color: muteMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary
+            }
+            MouseArea {
+                id: muteMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Player.toggleMute()
+            }
+            // Tooltip (no Qt Quick Controls in this app): after a short hover, above the button.
+            Rectangle {
+                id: muteTip
+                visible: false
+                anchors { bottom: parent.top; bottomMargin: 8; horizontalCenter: parent.horizontalCenter }
+                width: tipText.implicitWidth + 16; height: tipText.implicitHeight + 8
+                radius: 6
+                color: Theme.surfaceCard
+                border { width: 1; color: Theme.borderSubtle }
+                Text {
+                    id: tipText
+                    anchors.centerIn: parent
+                    text: muteButton.tip
+                    color: Theme.textPrimary
+                    font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
+                }
+            }
+            Timer { interval: 600; running: muteMouse.containsMouse && !muteMouse.pressed; onTriggered: muteTip.visible = true }
+            Connections { target: muteMouse; function onContainsMouseChanged() { if (!muteMouse.containsMouse) muteTip.visible = false; } function onPressed() { muteTip.visible = false; } }
+        }
         LineSlider {
+            id: volumeLine
             anchors.verticalCenter: parent.verticalCenter
             width: bar.px(120); height: 12
             trackHeight: bar.px(4)
             value: Player.volume
-            onMoved: (v) => Player.volume = v
+            opacity: Player.muted ? 0.4 : 1
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+            onMoved: (v) => Player.volume = v   // setting the level also unmutes
+            // The wheel over the line: 5 % a notch; also unmutes.
+            WheelHandler {
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onWheel: (e) => {
+                    const notches = (e.angleDelta.y !== 0 ? e.angleDelta.y : e.angleDelta.x) / 120;
+                    if (notches !== 0) Player.volume = Math.max(0, Math.min(1, Player.volume + notches * 0.05));
+                }
+            }
         }
     }
 }

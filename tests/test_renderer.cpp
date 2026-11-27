@@ -20,10 +20,11 @@ void pushConstant(FrameRing& ring, std::size_t frames, float value = 1.0f) {
 }
 }  // namespace
 
-TEST_CASE("volumeToGain is cubic and exact at the ends", "[renderer]") {
+TEST_CASE("volumeToGain is squared and exact at the ends", "[renderer]") {
     CHECK(volumeToGain(0.0f) == 0.0f);
     CHECK(volumeToGain(1.0f) == 1.0f);
-    CHECK(volumeToGain(0.5f) == Catch::Approx(0.125f));
+    CHECK(volumeToGain(0.5f) == Catch::Approx(0.25f));   // -12 dB
+    CHECK(volumeToGain(0.3f) == Catch::Approx(0.09f));   // -21 dB
     CHECK(volumeToGain(2.0f) == 1.0f);
     CHECK(volumeToGain(-1.0f) == 0.0f);
 }

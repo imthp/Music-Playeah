@@ -54,7 +54,11 @@ class Player : public QObject {
     Q_PROPERTY(qint64 durationMs READ durationMs NOTIFY positionChanged)
     Q_PROPERTY(QString positionText READ positionText NOTIFY positionChanged)
     Q_PROPERTY(QString durationText READ durationText NOTIFY positionChanged)
+    // `volume` is the level of the volume line (0..1), remembered between runs. Setting it also unmutes.
     Q_PROPERTY(qreal volume READ volume WRITE setVolume NOTIFY volumeChanged)
+    // Muted: the engine plays at 0 (with the usual short ramp, so no click) while `volume` keeps the level to return to.
+    // Every run starts unmuted.
+    Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY mutedChanged)
     Q_PROPERTY(int underruns READ underruns NOTIFY positionChanged)
     Q_PROPERTY(QString deviceText READ deviceText CONSTANT)
     Q_PROPERTY(QString errorText READ errorText NOTIFY errorTextChanged)
@@ -84,6 +88,9 @@ public:
     QString durationText() const;
     qreal volume() const { return volume_; }
     void setVolume(qreal volume);
+    bool muted() const { return muted_; }
+    void setMuted(bool muted);
+    Q_INVOKABLE void toggleMute() { setMuted(!muted_); }
     int underruns() const { return static_cast<int>(underruns_); }
     QString deviceText() const { return deviceText_; }
     QString errorText() const { return errorText_; }
@@ -130,6 +137,7 @@ signals:
     void currentChanged();
     void positionChanged();
     void volumeChanged();
+    void mutedChanged();
     void errorTextChanged();
     void shuffleChanged();
     void repeatChanged();
@@ -194,6 +202,10 @@ private:
     qint64 positionMs_ = 0;
     qint64 durationMs_ = 0;
     qreal volume_ = 0.8;
+    bool muted_ = false;
+    void applyVolume();  // the engine gets 0 while muted, else volume_
+    void saveVolume() const;
+    QTimer volumeSaveTimer_;  // saves the level once a drag settles, not on every step
     std::uint64_t underruns_ = 0;
     QString deviceText_;
     QString errorText_;

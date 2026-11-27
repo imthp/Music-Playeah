@@ -124,7 +124,19 @@ Player::Player(QObject* parent)
       listener_(std::make_unique<Listener>(this)),
       engine_(std::make_unique<core::audio::Engine>(listener_.get())) {
     upNext_ = new QueueModel(this);
+    {
+        // The volume level is remembered between runs; mute is not (every run starts unmuted).
+        QSettings settings;
+        bool ok = false;
+        const double saved = settings.value(QStringLiteral("player/volume")).toDouble(&ok);
+        if (ok) {
+            volume_ = std::clamp(saved, 0.0, 1.0);
+        }
+    }
     engine_->setVolume(static_cast<float>(volume_));
+    volumeSaveTimer_.setSingleShot(true);
+    volumeSaveTimer_.setInterval(500);
+    connect(&volumeSaveTimer_, &QTimer::timeout, this, &Player::saveVolume);
     std::string error;
     if (engine_->start(error)) {
         deviceText_ = QStringLiteral("%1 · %2 kHz shared")
@@ -146,7 +158,11 @@ Player::Player(QObject* parent)
     pollTimer_.start();
 }
 
-Player::~Player() = default;
+Player::~Player() {
+    if (volumeSaveTimer_.isActive()) {
+        saveVolume();  // a change in the last half second
+    }
+}
 
 // ------------------------------------------------------------------ properties
 
@@ -169,12 +185,34 @@ QString Player::durationText() const { return QString::fromStdString(core::forma
 
 void Player::setVolume(qreal volume) {
     volume = std::clamp(volume, 0.0, 1.0);
+    // Dragging the line (or the wheel over it) while muted unmutes, even when the level does not change.
+    setMuted(false);
     if (qFuzzyCompare(volume_ + 1.0, volume + 1.0)) {
         return;
     }
     volume_ = volume;
-    engine_->setVolume(static_cast<float>(volume_));
+    applyVolume();
+    volumeSaveTimer_.start();
     emit volumeChanged();
+}
+
+void Player::setMuted(bool muted) {
+    if (muted == muted_) {
+        return;
+    }
+    muted_ = muted;
+    applyVolume();
+    emit mutedChanged();
+}
+
+void Player::saveVolume() const {
+    QSettings settings;
+    settings.setValue(QStringLiteral("player/volume"), volume_);
+}
+
+void Player::applyVolume() {
+    // The renderer ramps every gain change (renderer.hpp), so going to 0 and back never clicks.
+    engine_->setVolume(muted_ ? 0.0f : static_cast<float>(volume_));
 }
 
 QString Player::repeatMode() const {

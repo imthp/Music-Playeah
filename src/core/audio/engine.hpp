@@ -67,7 +67,7 @@ public:
     void resume();
     void stop();
     void seek(std::int64_t ms);                       // within the audible track
-    void setVolume(float volume);                     // 0..1 slider position (cubic curve)
+    void setVolume(float volume);                     // 0..1 slider position (squared curve, D62)
 
     EngineStatus status() const;
     std::string deviceName() const;
