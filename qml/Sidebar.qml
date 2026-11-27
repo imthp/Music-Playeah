@@ -5,7 +5,12 @@ import MusicPlayeah
 Rectangle {
     id: bar
     property string current: "albums"
-    signal navigate(string key)
+    signal navigate(string key)      // a page key; "playlist:<id>" opens a playlist, "newplaylist" makes one, "importplaylist" asks for an .m3u / .m3u8 file
+    property var playlists: Library.playlists()
+    Connections {
+        target: Library
+        function onPlaylistsChanged() { bar.playlists = Library.playlists(); }
+    }
 
     width: Theme.sidebarWidth
     color: Theme.surfaceSidebar
@@ -47,6 +52,7 @@ Rectangle {
     }
 
     Column {
+        id: topCol
         anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 12; rightMargin: 13; topMargin: 20 }
         Row {
             spacing: 10
@@ -74,10 +80,31 @@ Rectangle {
         NavItem { key: "foryou"; label: "For You"; icon: "foryou" }
         NavItem { key: "stats"; label: "History & Stats"; icon: "stats" }
         Section { text: "Playlists" }
-        NavItem { key: "newplaylist"; label: "New playlist"; icon: "plus" }
+    }
+
+    // Playlists (M5): A-Z, scrolls when there are more than fit above the Last.fm card; "New playlist" ends the list.
+    ListView {
+        id: playlistList
+        anchors { left: parent.left; right: parent.right; top: topCol.bottom; bottom: bottomCol.top; leftMargin: 12; rightMargin: 13; bottomMargin: 8 }
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+        model: bar.playlists
+        delegate: NavItem {
+            required property var modelData
+            key: "playlist:" + modelData.id
+            label: modelData.name
+            icon: "playlist"
+        }
+        footer: Column {
+            width: playlistList.width
+            NavItem { key: "newplaylist"; label: "New playlist"; icon: "plus" }
+            NavItem { key: "importplaylist"; label: "Import playlist"; icon: "file" }
+        }
     }
 
     Column {
+        id: bottomCol
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 12; rightMargin: 13; bottomMargin: 16 }
         // Last.fm status (M4-*: sidebar bottom). Placeholder until milestone 8 connects it; opens Settings.
         Item {

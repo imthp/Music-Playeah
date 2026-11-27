@@ -286,7 +286,7 @@ Item {
                             iconColor: albumLike.liked ? Theme.accent : Theme.textPrimary
                             onClicked: albumLike.toggle()
                         }
-                        PillButton { icon: "addQueue"; enabledAction: false }   // queue: M5
+                        PillButton { icon: "addQueue"; enabledAction: (page.albumId || 0) > 0; onClicked: TrackActions.albumMenu(page.albumId, page.info.title) }
                         PillButton { icon: "more"; enabledAction: false }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
@@ -345,6 +345,7 @@ Item {
                 x: 0; y: cell.gapAbove
                 width: parent.width
                 workId: cell.modelData.workId || 0
+                albumId: page.albumId
                 title: cell.modelData.title || ""
                 catalog: cell.modelData.catalog || ""
                 meta: cell.modelData.meta || ""

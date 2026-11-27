@@ -86,6 +86,9 @@ add_library(mp_core STATIC
   text.cpp
   text.hpp
   util/bounded_queue.hpp
+  playback/list_diff.hpp
+  playback/play_queue.cpp
+  playback/play_queue.hpp
   library/art.cpp
   library/art.hpp
   library/database.cpp
@@ -99,6 +102,10 @@ add_library(mp_core STATIC
   library/library.hpp
   library/likes.cpp
   library/likes.hpp
+  library/playlist_io.cpp
+  library/playlist_io.hpp
+  library/playlists.cpp
+  library/playlists.hpp
   library/scanner.cpp
   library/scanner.hpp
   library/search.cpp

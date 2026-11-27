@@ -14,6 +14,8 @@ Rectangle {
     signal nowPlayingRequested()
     signal albumRequested(var albumId)
     signal artistRequested(string name)
+    signal queueToggled()
+    property bool queueOpen: false
 
     readonly property var cur: Player.current
     Settings { id: timePrefs; category: "player"; property bool showRemaining: false }
@@ -151,7 +153,7 @@ Rectangle {
             anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
             height: bar.px(48)
             spacing: bar.px(16)
-            RoundButton { anchors.verticalCenter: parent.verticalCenter; icon: "shuffle"; tint: Theme.textSecondary; enabledAction: false }   // M5
+            RoundButton { anchors.verticalCenter: parent.verticalCenter; icon: "shuffle"; tint: Player.shuffle ? Theme.accent : Theme.textSecondary; onClicked: { Player.toggleShuffle(); TrackActions.toast(Player.shuffle ? "Shuffle on" : "Shuffle off"); } }
             RoundButton { anchors.verticalCenter: parent.verticalCenter; icon: "prev"; iconSize: bar.px(20); onClicked: Player.previous() }
             RoundButton {
                 anchors.verticalCenter: parent.verticalCenter
@@ -160,7 +162,12 @@ Rectangle {
                 onClicked: Player.playPause()
             }
             RoundButton { anchors.verticalCenter: parent.verticalCenter; icon: "next"; iconSize: bar.px(20); onClicked: Player.next() }
-            RoundButton { anchors.verticalCenter: parent.verticalCenter; icon: "repeat"; tint: Theme.textSecondary; enabledAction: false }    // M5
+            RoundButton {
+                anchors.verticalCenter: parent.verticalCenter
+                icon: Player.repeatMode === "one" ? "repeatOne" : "repeat"
+                tint: Player.repeatMode !== "off" ? Theme.accent : Theme.textSecondary
+                onClicked: { Player.cycleRepeat(); TrackActions.toast(Player.repeatMode === "all" ? "Repeat all: the queue starts over when it ends" : Player.repeatMode === "one" ? "Repeat one: this track repeats" : "Repeat off"); }
+            }
         }
 
         Item {
@@ -213,7 +220,7 @@ Rectangle {
             enabledAction: (bar.cur.id || 0) > 0
             onClicked: trackLike.toggle()
         }
-        RoundButton { anchors.verticalCenter: parent.verticalCenter; icon: "queue"; tint: Theme.textSecondary; enabledAction: false }                    // M5
+        RoundButton { anchors.verticalCenter: parent.verticalCenter; icon: "queue"; tint: bar.queueOpen ? Theme.accent : Theme.textSecondary; onClicked: bar.queueToggled() }
         Icon { anchors.verticalCenter: parent.verticalCenter; name: "volume"; size: bar.px(18); color: Theme.textSecondary }
         LineSlider {
             anchors.verticalCenter: parent.verticalCenter

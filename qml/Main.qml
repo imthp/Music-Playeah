@@ -1,8 +1,10 @@
 import QtQuick
+import QtCore
+import QtQuick.Dialogs
 import MusicPlayeah
 
 // Application shell (milestone 4): sidebar | page, player bar below.
-// Pages built so far: Albums, Album, Artist, Composer, Liked, Search. Settings shows the milestone 3a library page (watched folders, scanning) until M10.
+// Pages built so far: Albums, Album, Artist, Composer, Work, Liked, Search, Playlist (M5). The queue is a panel on the right (QueuePanel). Settings shows the milestone 3a library page (watched folders, scanning) until M10.
 // Pages not built yet show a placeholder. Keys: Space play/pause · Left/Right seek 5 s · Ctrl+Left/Right previous/next · Ctrl+K search.
 Window {
     id: root
@@ -31,6 +33,8 @@ Window {
     }
     property var albumWorkId: 0              // the album page scrolls to this work
     property var workPageId: 0               // the Work page's work
+    property var playlistId: 0               // the Playlist page's playlist
+    property bool queueOpen: false           // the queue panel
     property string searchQuery: ""
     property int searchTick: 0               // bumped to focus the Search field again
     // Back stack. Each entry is a full snapshot {page, albumId, personKind, personName, workId, query, label}, so going back
@@ -41,10 +45,11 @@ Window {
         const labels = { albums: "Albums", settings: "Settings", liked: "Liked", search: "Search" };
         return {
             page: page, albumId: albumId, personKind: personKind, personName: personName,
-            workId: focusWorkId, workPage: workPageId, albumWork: albumWorkId, query: searchQuery,
+            workId: focusWorkId, workPage: workPageId, albumWork: albumWorkId, query: searchQuery, playlist: playlistId,
             label: page === "album" ? (albumPage.info.title || "Album")
                  : page === "person" ? personName
                  : page === "work" ? (workPage.info.title || "Work")
+                 : page === "playlist" ? (playlistPage.info.name || "Playlist")
                  : (labels[page] || "Back")
         };
     }
@@ -105,6 +110,7 @@ Window {
         albumId = e.albumId;
         focusWorkId = e.workId || 0;
         workPageId = e.workPage || 0;
+        playlistId = e.playlist || 0;
         albumWorkId = e.albumWork || 0;
         setPerson(e.personKind, e.personName);
         searchQuery = e.query || "";
@@ -113,11 +119,25 @@ Window {
     // Sidebar navigation starts a fresh stack.
     function navigate(key) {
         history = [];
+        if (key === "importplaylist") {
+            importDialog.open();
+            return;
+        }
+        if (key === "newplaylist") {
+            const id = Library.createPlaylist("", []);
+            if (id > 0) { playlistId = id; page = "playlist"; }
+            return;
+        }
+        if (key.indexOf("playlist:") === 0) {
+            playlistId = parseInt(key.slice(9));
+            page = "playlist";
+            return;
+        }
         page = key;
     }
     readonly property var placeholders: ({
         artists: "Artists", songs: "Songs", composers: "Composers",
-        foryou: "For You", stats: "History & Stats", newplaylist: "Playlists"
+        foryou: "For You", stats: "History & Stats"
     })
 
     // Keyboard focus (PROGRESS 4b bug): a search field keeps the keys only while you are typing in it. Clicking
@@ -130,10 +150,12 @@ Window {
     onNowPlayingOpenChanged: releaseTextFocus()
 
     Shortcut { sequence: "Space"; onActivated: Player.playPause() }
+    // The track menu has its own Esc (TrackMenu.qml); two enabled shortcuts on one key would be ambiguous.
     Shortcut {
         sequence: "Esc"
-        enabled: root.nowPlayingOpen || root.page === "album" || root.page === "person" || root.page === "search" || root.page === "work"
-        onActivated: root.nowPlayingOpen ? root.nowPlayingOpen = false : root.back()
+        enabled: !trackMenu.visible && (root.nowPlayingOpen || root.queueOpen || root.page === "album" || root.page === "person" || root.page === "search" || root.page === "work")
+        // The queue first (it may be over Now Playing), then Now Playing, then the page's Back.
+        onActivated: root.queueOpen ? root.queueOpen = false : root.nowPlayingOpen ? root.nowPlayingOpen = false : root.back()
     }
     Shortcut { sequence: "Left"; onActivated: Player.seekBy(-5000) }
     Shortcut { sequence: "Right"; onActivated: Player.seekBy(5000) }
@@ -153,7 +175,8 @@ Window {
 
             Sidebar {
                 height: parent.height
-                current: root.page === "album" ? "albums"
+                current: root.page === "playlist" ? "playlist:" + root.playlistId
+                       : root.page === "album" ? "albums"
                        : root.page === "person" ? (root.personKind === "composer" ? "composers" : "artists")
                        : root.page === "search" || root.page === "work" ? ""
                        : root.page
@@ -216,6 +239,18 @@ Window {
                     onComposerClicked: (name) => root.openPerson("composer", name)
                     onSearchRequested: (text) => root.openSearch(text)
                 }
+                PlaylistPage {
+                    id: playlistPage
+                    anchors.fill: parent
+                    visible: root.page === "playlist"
+                    playlistId: root.playlistId
+                    backLabel: root.backLabel
+                    onBack: root.back()
+                    onAlbumClicked: (album) => root.openAlbum(album.id)
+                    onSearchRequested: (text) => root.openSearch(text)
+                    onDeleted: root.navigate("albums")
+                    onExportRequested: root.askExportPlaylist()
+                }
                 LikedPage {
                     anchors.fill: parent
                     visible: root.page === "liked"
@@ -254,6 +289,8 @@ Window {
         TransportBar {
             id: transport
             width: parent.width
+            queueOpen: root.queueOpen
+            onQueueToggled: root.queueOpen = !root.queueOpen
             onAlbumRequested: (id) => root.openAlbum(id)
             onNowPlayingRequested: root.nowPlayingOpen = true
             onArtistRequested: (name) => root.openPerson("artist", name)
@@ -276,6 +313,78 @@ Window {
         onAlbumRequested: (id) => { root.nowPlayingOpen = false; root.openAlbum(id); }
         onArtistRequested: (name) => root.openPerson("artist", name)
         onComposerRequested: (name) => root.openPerson("composer", name)
+        queueOpen: root.queueOpen
+        queueWidth: queuePanel.width
+        onQueueToggled: root.queueOpen = !root.queueOpen
+        onQueueRequested: root.queueOpen = true
+    }
+
+    // The queue (D59): one panel for the whole window, sliding in from the right. Beside a page it stops above the player
+    // bar. Over Now Playing it starts below Now Playing's top bar (so that bar's queue button still toggles it), is
+    // translucent over the blurred backdrop, and Now Playing's content moves left to make room.
+    // Declared after NowPlaying so it is drawn on top of it; the track menu and toasts (z 900+) stay above both.
+    QueuePanel {
+        id: queuePanel
+        // Beside a page: a 400 px panel. Over Now Playing: a wider list, like a second column of Now Playing.
+        width: root.nowPlayingOpen ? Math.round(Math.max(400, Math.min(720, parent.width * 0.4))) : 400
+        overNowPlaying: root.nowPlayingOpen
+        y: root.nowPlayingOpen ? nowPlaying.headerBottom : 0
+        height: root.nowPlayingOpen ? parent.height - y : parent.height - transport.height
+        x: root.queueOpen ? parent.width - width : parent.width
+        visible: x < parent.width
+        Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        onCloseRequested: root.queueOpen = false
+    }
+
+    // Playlist files (D57): "Import playlist" in the sidebar, "Export" on the playlist page. The result is said in a toast.
+    function safeFileName(name) {
+        const cleaned = (name || "").replace(/[\\\/:*?"<>|]/g, "_").trim();
+        return cleaned.length > 0 ? cleaned : "playlist";
+    }
+    function askExportPlaylist() {
+        exportDialog.exportId = playlistId;
+        exportDialog.currentFile = StandardPaths.writableLocation(StandardPaths.MusicLocation) + "/"
+                                   + encodeURIComponent(safeFileName(playlistPage.info.name)) + ".m3u8";
+        exportDialog.open();
+    }
+    FileDialog {
+        id: importDialog
+        title: "Import playlist"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["Playlists (*.m3u *.m3u8)", "All files (*)"]
+        onAccepted: {
+            const r = Library.importPlaylist(selectedFile);
+            TrackActions.toast(r.message);
+            if (r.ok) { root.history = []; root.playlistId = r.id; root.page = "playlist"; }
+        }
+    }
+    FileDialog {
+        id: exportDialog
+        property var exportId: 0
+        title: "Export playlist"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "m3u8"
+        nameFilters: ["M3U8 playlist (*.m3u8)", "M3U playlist (*.m3u)"]
+        onAccepted: TrackActions.toast(Library.exportPlaylist(exportId, selectedFile).message)
+    }
+
+    // Track / album / work menu (right-click or "more") and its toast (M5). Opens where the last press was.
+    property point lastPress: Qt.point(0, 0)
+    TrackMenu {
+        id: trackMenu
+        anchors.fill: parent
+        z: 900
+    }
+    Toast {
+        id: toast
+        z: 950
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: parent.height - transport.height - height - 16
+    }
+    Connections {
+        target: TrackActions
+        function onMenuRequested(spec) { trackMenu.openAt(spec, root.lastPress.x, root.lastPress.y); }
+        function onToast(text) { toast.show(text); }
     }
 
     // Over everything, but lets every press through (accepted = false): it only notices clicks outside the text field
@@ -285,6 +394,7 @@ Window {
         z: 1000
         acceptedButtons: Qt.AllButtons
         onPressed: (m) => {
+            root.lastPress = Qt.point(m.x, m.y);
             const it = root.activeFocusItem;
             if (it && it instanceof TextInput) {
                 const p = it.mapFromItem(null, m.x, m.y);

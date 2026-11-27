@@ -15,7 +15,9 @@ Item {
     property bool playing: false    // ... and audible
     property bool indent: false
     property var trackId: 0         // the track the heart likes (0 = no heart yet)
+    property var menuPlaylist: null // {id, itemId, position, count} when this row is a playlist row (M5)
     signal play()
+    function openMenu() { if (row.trackId) TrackActions.trackMenu(row.trackId, row.title, row.menuPlaylist); }
 
     // Rich text needs &, < escaped (titles like "Bach & Sons").
     function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
@@ -32,7 +34,9 @@ Item {
         id: mouse
         anchors.fill: parent
         hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         onDoubleClicked: row.play()
+        onClicked: (m) => { if (m.button === Qt.RightButton) row.openMenu(); }
     }
 
     // # column (48)
@@ -75,6 +79,17 @@ Item {
         maximumLineCount: 1
         color: row.current ? Theme.accent : Theme.textPrimary
         font { family: Theme.fontUi; pixelSize: Theme.sizeBody; weight: row.current ? Font.DemiBold : Font.Medium }
+    }
+
+    // more: right-click does the same (M5). Drawn over the end of the title, only while the row is hovered.
+    Item {
+        id: moreCell
+        anchors { right: heartCell.left; verticalCenter: parent.verticalCenter }
+        width: 32; height: 32
+        visible: row.trackId && (mouse.containsMouse || moreMouse.containsMouse)
+        Rectangle { anchors.fill: parent; radius: 16; color: moreMouse.containsMouse ? Theme.surfaceCard : "transparent" }
+        Icon { anchors.centerIn: parent; name: "more"; size: 16; strokeWidth: 3; color: moreMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary }
+        MouseArea { id: moreMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: row.openMenu() }
     }
 
     // heart (48)

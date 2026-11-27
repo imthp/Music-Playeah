@@ -340,6 +340,25 @@ CREATE INDEX idx_likes_time ON likes(liked_at DESC);
 )sql");
 }
 
+// v8 (M5, D56): playlists. The two tables from v1 were never used. playlist_items gets its own id so the same track can
+// be in a playlist twice and a row can be removed or moved by id; `position` is 0..n-1 without gaps (rewritten after each
+// change, playlists are short). The track rows are never deleted (D28), so an item whose file is missing stays in the
+// playlist and plays again when the drive is back.
+void migrateToV8(Database& db) {
+    db.exec(R"sql(
+DROP TABLE playlist_items;
+CREATE TABLE playlist_items (
+  id           INTEGER PRIMARY KEY,
+  playlist_id  INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  position     INTEGER NOT NULL,
+  track_id     INTEGER NOT NULL REFERENCES tracks(id)
+);
+CREATE INDEX idx_playlist_items_list  ON playlist_items(playlist_id, position);
+CREATE INDEX idx_playlist_items_track ON playlist_items(track_id);
+ALTER TABLE playlists ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+)sql");
+}
+
 struct Migration {
     int version;
     void (*apply)(Database&);
@@ -353,6 +372,7 @@ constexpr Migration kMigrations[] = {
     {5, migrateToV5},
     {6, migrateToV6},
     {7, migrateToV7},
+    {8, migrateToV8},
 };
 
 }  // namespace

@@ -11,6 +11,7 @@ Item {
     property var workId: 0           // the work the heart likes (0 = no heart)
     property int recordings: 0       // recordings of this work in the library; > 1 shows a link to all of them
     property bool current: false     // a movement of this work is playing
+    property var albumId: 0          // the album this work's movements are from; with workId it enables the queue menu (M5)
     signal play()
     signal recordingsClicked()        // opens the Work page (every recording you own)
 
@@ -36,7 +37,7 @@ Item {
         }
     }
     Column {
-        anchors { left: playButton.right; leftMargin: 12; right: workHeart.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
+        anchors { left: playButton.right; leftMargin: 12; right: queueButton.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
         spacing: 2
         Text {
             width: parent.width
@@ -75,6 +76,15 @@ Item {
                 }
             }
         }
+    }
+    // Play next / Add to queue / Add to playlist for the whole work (M5)
+    Item {
+        id: queueButton
+        anchors { right: workHeart.left; verticalCenter: parent.verticalCenter }
+        width: head.workId && head.albumId ? 40 : 0; height: 40
+        visible: width > 0
+        Icon { anchors.centerIn: parent; name: "addQueue"; size: 18; color: queueMouse.containsMouse ? Theme.textPrimary : Theme.heartIdle }
+        MouseArea { id: queueMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: TrackActions.workMenu(head.workId, head.albumId, head.title) }
     }
     HeartButton {
         id: workHeart

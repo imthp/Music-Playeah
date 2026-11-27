@@ -70,8 +70,12 @@ Item {
         anchors.fill: parent
         z: -1
         hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         cursorShape: Qt.PointingHandCursor
         onContainsMouseChanged: if (containsMouse) card.hoveredOnce = true
-        onClicked: card.clicked()
+        onClicked: (m) => {
+            if (m.button === Qt.RightButton) { if (card.album) TrackActions.albumMenu(card.album.id, card.album.title); }
+            else card.clicked();
+        }
     }
 }

@@ -5,13 +5,20 @@ import "WorkTitles.js" as WorkTitles
 
 // Now Playing (M4-NowPlaying), over the whole window: blurred cover backdrop under a dark scrim, big cover,
 // title + artist + album · year + format, progress bar (waveform comes in M10), big controls, signal path, up next.
-// Close: the chevron top-left or Esc.
+// Close: the chevron top-left or Esc. The queue button toggles the queue panel (Main.qml), which slides in on the right
+// below the top bar; the body moves left to make room and back when it closes.
 Rectangle {
     id: np
     signal close()
     signal albumRequested(var albumId)
     signal artistRequested(string name)
     signal composerRequested(string name)
+    signal queueRequested()     // open the queue ("Show queue" under Up next)
+    signal queueToggled()       // the queue button
+    property bool queueOpen: false
+    property int queueWidth: 400
+    // Where the top bar (close, "Playing from", queue button) ends: the queue panel starts below it so those stay usable.
+    readonly property int headerBottom: topBar.y + topBar.height + 20
 
     color: Theme.bg
     readonly property var cur: Player.current
@@ -115,17 +122,18 @@ Rectangle {
             anchors.centerIn: parent
             width: Math.min(implicitWidth, parent.width - 140)
             elide: Text.ElideRight
-            text: Player.folder.length > 0 ? "Playing from album · " + Player.folder : ""
+            text: Player.folder.length > 0 ? "Playing from " + Player.folder : ""
             color: Theme.textMuted
             font { family: Theme.fontUi; pixelSize: Theme.sizeMeta; weight: Font.DemiBold; letterSpacing: 1; capitalization: Font.AllUppercase }
         }
-        GlassButton { anchors.right: parent.right; icon: "queue"; enabledAction: false }   // queue panel: M5
+        GlassButton { anchors.right: parent.right; icon: "queue"; tint: np.queueOpen ? Theme.accent : Theme.textPrimary; onClicked: np.queueToggled() }
     }
 
     // ---- body: cover | details, centered; stacks when the window is narrow
     Flickable {
         id: body
-        anchors { left: parent.left; right: parent.right; top: topBar.bottom; bottom: parent.bottom; leftMargin: 32; rightMargin: 32; bottomMargin: 32 }
+        anchors { left: parent.left; right: parent.right; top: topBar.bottom; bottom: parent.bottom; leftMargin: 32; rightMargin: 32 + (np.queueOpen ? np.queueWidth : 0); bottomMargin: 32 }
+        Behavior on anchors.rightMargin { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
@@ -344,11 +352,11 @@ Rectangle {
                         Row {
                             anchors.fill: parent
                             spacing: (width - (44 + 48 + 60 + 48 + 44)) / 4
-                            BigButton { anchors.verticalCenter: parent.verticalCenter; size: 44; iconSize: 18; icon: "shuffle"; tint: Theme.textMuted; enabledAction: false }   // M5
+                            BigButton { anchors.verticalCenter: parent.verticalCenter; size: 44; iconSize: 18; icon: "shuffle"; tint: Player.shuffle ? Theme.accent : Theme.textMuted; onClicked: { Player.toggleShuffle(); TrackActions.toast(Player.shuffle ? "Shuffle on" : "Shuffle off"); } }
                             BigButton { anchors.verticalCenter: parent.verticalCenter; size: 48; iconSize: 22; icon: "prev"; onClicked: Player.previous() }
                             BigButton { anchors.verticalCenter: parent.verticalCenter; size: 60; iconSize: 22; primary: true; icon: Player.playing ? "pause" : "play"; onClicked: Player.playPause() }
                             BigButton { anchors.verticalCenter: parent.verticalCenter; size: 48; iconSize: 22; icon: "next"; onClicked: Player.next() }
-                            BigButton { anchors.verticalCenter: parent.verticalCenter; size: 44; iconSize: 18; icon: "repeat"; tint: Theme.textMuted; enabledAction: false }    // M5
+                            BigButton { anchors.verticalCenter: parent.verticalCenter; size: 44; iconSize: 18; icon: Player.repeatMode === "one" ? "repeatOne" : "repeat"; tint: Player.repeatMode !== "off" ? Theme.accent : Theme.textMuted; onClicked: { Player.cycleRepeat(); TrackActions.toast(Player.repeatMode === "all" ? "Repeat all: the queue starts over when it ends" : Player.repeatMode === "one" ? "Repeat one: this track repeats" : "Repeat off"); } }
                         }
                     }
                 }
@@ -387,18 +395,31 @@ Rectangle {
                     }
                 }
 
-                // up next (the rest of the current list; the real queue comes in M5)
+                // up next: what follows in the queue (shuffled order while shuffle is on)
                 Column {
                     id: upNext
                     width: parent.width
                     spacing: 4
                     readonly property var next: Player.items.slice(Player.currentIndex + 1, Player.currentIndex + 1 + (body.k > 1.3 ? 5 : 3))
-                    visible: next.length > 0
-                    Text {
-                        bottomPadding: 4
-                        text: "Up next"
-                        color: Theme.textSecondary
-                        font { family: Theme.fontUi; pixelSize: Theme.sizeCaps; weight: Font.DemiBold; letterSpacing: 0.9; capitalization: Font.AllUppercase }
+                    visible: next.length > 0 && !np.queueOpen   // the full queue is open beside it: no need for the preview
+                    // A short preview; "Show queue" opens the full one.
+                    Item {
+                        width: parent.width; height: upNextTitle.height
+                        Text {
+                            id: upNextTitle
+                            bottomPadding: 4
+                            text: "Up next"
+                            color: Theme.textSecondary
+                            font { family: Theme.fontUi; pixelSize: Theme.sizeCaps; weight: Font.DemiBold; letterSpacing: 0.9; capitalization: Font.AllUppercase }
+                        }
+                        Text {
+                            anchors { right: parent.right; top: upNextTitle.top }
+                            readonly property int total: Math.max(0, Player.items.length - Player.currentIndex - 1)
+                            text: "Show queue" + (total > upNext.next.length ? " · " + total : "")
+                            color: showMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary
+                            font { family: Theme.fontUi; pixelSize: Theme.sizeCaps; weight: Font.DemiBold; letterSpacing: 0.9; capitalization: Font.AllUppercase }
+                            MouseArea { id: showMouse; anchors { fill: parent; margins: -6 } hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: np.queueRequested() }
+                        }
                     }
                     Repeater {
                         model: upNext.next

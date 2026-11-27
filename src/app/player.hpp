@@ -1,8 +1,10 @@
 #pragma once
 
+#include <QAbstractItemModel>
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QHash>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantList>
@@ -10,15 +12,23 @@
 #include <QtQml/qqmlregistration.h>
 
 #include <memory>
+#include <optional>
+
+#include <vector>
 
 #include "core/audio/engine.hpp"
+#include "core/playback/play_queue.hpp"
+#include "queue_model.hpp"
 
 namespace mp::app {
 
-// Milestone 2 test controller, exposed to QML as the singleton `Player`.
+// Exposed to QML as the singleton `Player`.
 // Bridges the Qt-free engine to QML: commands go straight to the engine (they never block),
 // engine events are re-posted to the UI thread, and the position is polled 10 times a second.
-// The "playlist" is just the audio files of one folder; the real queue comes in milestone 5.
+// Milestone 5: the list being played is a core::playback::PlayQueue (shuffle that keeps works whole, repeat, play next,
+// add to queue, reorder; the end of the queue is a stop, D20). The engine only ever knows the current and the next track
+// (D24); this class asks the queue for the next one every time something changes.
+// `items`, `trackNames` and `currentIndex` describe the queue in play order (what plays next is what follows currentIndex).
 class Player : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -35,6 +45,8 @@ class Player : public QObject {
     Q_PROPERTY(QVariantMap current READ current NOTIFY currentChanged)
     // Milestone 4 (Now Playing): the whole list given to playTracks() (maps; empty for folder playback).
     Q_PROPERTY(QVariantList items READ items NOTIFY trackListChanged)
+    // The queue after the playing track as a list model (the queue panel); `items` is the whole queue for the code that needs it all.
+    Q_PROPERTY(QAbstractItemModel* upNext READ upNext CONSTANT)
     // Signal path card: lines {label, value} for Source / Resample / Output of the audible track.
     Q_PROPERTY(QVariantList signalPath READ signalPath NOTIFY currentChanged)
     Q_PROPERTY(QString badge READ badge NOTIFY currentChanged)
@@ -46,6 +58,10 @@ class Player : public QObject {
     Q_PROPERTY(int underruns READ underruns NOTIFY positionChanged)
     Q_PROPERTY(QString deviceText READ deviceText CONSTANT)
     Q_PROPERTY(QString errorText READ errorText NOTIFY errorTextChanged)
+    // Milestone 5.
+    Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY shuffleChanged)
+    // "off", "all" or "one".
+    Q_PROPERTY(QString repeatMode READ repeatMode WRITE setRepeatMode NOTIFY repeatChanged)
 
 public:
     explicit Player(QObject* parent = nullptr);
@@ -59,6 +75,7 @@ public:
     QString title() const;
     QVariantMap current() const;
     QVariantList items() const { return items_; }
+    QAbstractItemModel* upNext() const { return upNext_; }
     QVariantList signalPath() const { return signalPath_; }
     QString badge() const { return badge_; }
     qint64 positionMs() const { return positionMs_; }
@@ -70,6 +87,10 @@ public:
     int underruns() const { return static_cast<int>(underruns_); }
     QString deviceText() const { return deviceText_; }
     QString errorText() const { return errorText_; }
+    bool shuffle() const { return queue_.shuffle(); }
+    void setShuffle(bool on);
+    QString repeatMode() const;
+    void setRepeatMode(const QString& mode);
 
     // A folder (plays from the first file) or a single file (plays its folder from that file).
     Q_INVOKABLE void openPath(const QString& path);
@@ -85,6 +106,24 @@ public:
     Q_INVOKABLE void seek(qint64 ms);
     Q_INVOKABLE void seekBy(qint64 deltaMs);
 
+    // ---- Milestone 5: the queue. `items` are track maps as Library.albumTracks() returns them (path, title, id, ...).
+    // Inserts after what is playing (after the whole work when a work is playing); starts playing when nothing is loaded.
+    Q_INVOKABLE void playNext(const QVariantList& items);
+    // Appends at the end of the queue; starts playing when nothing is loaded or the queue had finished.
+    Q_INVOKABLE void addToQueue(const QVariantList& items);
+    // `index` is a position in `items` (play order). The playing track cannot be removed.
+    Q_INVOKABLE void removeFromQueue(int index);
+    // Moves an upcoming track (positions in `items`); dragging in the queue panel.
+    Q_INVOKABLE void moveInQueue(int from, int to);
+    // Drops everything after the playing track.
+    Q_INVOKABLE void clearQueue();
+    // Moves `count` upcoming tracks starting at `from` (positions in `items`) as one block, so that it lands in front of the
+    // track now at `before` (`before` = items.length: the end). The queue panel drags a whole work this way.
+    Q_INVOKABLE void moveBlockInQueue(int from, int count, int before);
+    Q_INVOKABLE void toggleShuffle();
+    // off -> all -> one -> off
+    Q_INVOKABLE void cycleRepeat();
+
 signals:
     void stateChanged();
     void trackListChanged();
@@ -92,27 +131,64 @@ signals:
     void positionChanged();
     void volumeChanged();
     void errorTextChanged();
+    void shuffleChanged();
+    void repeatChanged();
 
 private:
     class Listener;
 
-    // Engine events, already moved to the UI thread.
-    void handleTrackStarted(std::uint64_t id);
+    struct Entry {
+        QString path;
+        QString name;
+        QVariantMap item;  // empty for folder playback
+    };
+
+    // Engine events, already moved to the UI thread. `ticket` is the engine's track id (see request()).
+    void handleTrackStarted(std::uint64_t ticket);
     void handleStateChanged(core::audio::PlaybackState state);
     void handleEndOfQueue();
-    void handleError(std::uint64_t id, const QString& message);
+    void handleError(std::uint64_t ticket, const QString& message);
 
     void poll();
-    void queueNextAfter(int index);
-    core::audio::TrackRequest request(int index) const;
+    // Loads a new list into the queue and starts at `start`.
+    void load(const QVariantList& items, int start, const QString& label);
+    std::vector<core::playback::QueueItem> makeItems(const QVariantList& items);
+    void playUid(std::uint64_t uid);
+    // Tells the engine what follows the playing track (one track of look-ahead, D24); does nothing when it already knows.
+    void refreshNext();
+    // The queue's next item, skipping files that already failed to open.
+    std::optional<core::playback::QueueItem> nextPlayable() const;
+    // Rebuilds items_/names_/uids_ from the queue (play order) and recomputes currentIndex_.
+    void rebuildLists();
+    void pruneEntries();
+    void setCurrentAudible(std::uint64_t uid);
+    // Hands the model behind `upNext` the tracks after currentIndex_ (it works out what changed).
+    void syncUpNext();
+    void saveModes() const;
+    core::audio::TrackRequest request(std::uint64_t uid, std::uint64_t* ticketOut);
     void setError(const QString& text);
 
     QString folder_;
-    QStringList paths_;
+    core::playback::PlayQueue queue_;
+    QHash<std::uint64_t, Entry> entries_;  // by queue uid
+    std::uint64_t nextUid_ = 1;
+    // The engine's track ids are tickets, one per time a track is handed over, so the same queue item can be asked for
+    // twice (repeat one) and an event for an item we have since replaced is recognised and dropped.
+    std::uint64_t nextTicket_ = 1;
+    QHash<std::uint64_t, std::uint64_t> tickets_;  // ticket -> uid
+    std::uint64_t pendingTicket_ = 0;              // asked to play, not audible yet
+    std::uint64_t queuedTicket_ = 0;               // handed to the engine as "next"
+    std::uint64_t queuedUid_ = 0;
+    std::uint64_t currentUid_ = 0;                 // the audible track; 0 = none yet
+    std::vector<std::uint64_t> badUids_;           // failed to open: skipped as "next"
+    int errorStreak_ = 0;
+    bool atEnd_ = false;                           // the queue ran out and playback stopped
+    // Cached views for QML, in play order.
     QStringList names_;
-    QVariantList items_;  // parallel to paths_ (empty maps for folder playback)
+    QVariantList items_;
+    std::vector<std::uint64_t> uids_;
     int currentIndex_ = -1;
-    int pendingPlay_ = -1;  // asked to play, not audible yet
+    QueueModel* upNext_ = nullptr;  // owned by this object (Qt parent)
     QString badge_;
     QVariantList signalPath_;
     qint64 positionMs_ = 0;

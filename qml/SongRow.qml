@@ -13,10 +13,12 @@ Item {
     property bool showHeart: true
     property string extra               // text in the extra column: "today", "12 plays"
     property int extraWidth: 110
+    property var menuPlaylist: null     // {id, itemId, position, count} when this row is a playlist row (M5)
     property bool current: false
     property bool playing: false
     signal play()
     signal albumClicked()
+    function openMenu() { if (row.track && row.track.id) TrackActions.trackMenu(row.track.id, row.track.title, row.menuPlaylist); }
 
     readonly property int coverColumn: 56
     readonly property int timeColumn: 64
@@ -29,7 +31,14 @@ Item {
     height: 52
 
     Rectangle { anchors.fill: parent; radius: Theme.radiusInput; color: row.current ? Theme.accentTint : (mouse.containsMouse ? Theme.rowHover : "transparent") }
-    MouseArea { id: mouse; anchors.fill: parent; hoverEnabled: true; onDoubleClicked: row.play() }
+    MouseArea {
+        id: mouse
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onDoubleClicked: row.play()
+        onClicked: (m) => { if (m.button === Qt.RightButton) row.openMenu(); }
+    }
 
     // cover, with play / bars over it
     Item {
@@ -104,6 +113,16 @@ Item {
         color: Theme.textSecondary
         font { family: Theme.fontUi; pixelSize: Theme.sizeBody; underline: albumMouse.containsMouse }
         MouseArea { id: albumMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: row.albumClicked() }
+    }
+
+    // more: right-click does the same (M5)
+    Item {
+        anchors { right: timeCell.left; rightMargin: row.extraWidth + row.heartColumn; verticalCenter: parent.verticalCenter }
+        width: 32; height: 32
+        visible: row.track && (mouse.containsMouse || moreMouse.containsMouse)
+        Rectangle { anchors.fill: parent; radius: 16; color: moreMouse.containsMouse ? Theme.surfaceCard : "transparent" }
+        Icon { anchors.centerIn: parent; name: "more"; size: 16; strokeWidth: 3; color: moreMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary }
+        MouseArea { id: moreMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: row.openMenu() }
     }
 
     HeartButton {

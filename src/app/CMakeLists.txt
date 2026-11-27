@@ -9,8 +9,11 @@ qt_add_executable(music_playeah
   art_provider.hpp
   player.cpp
   player.hpp
+  queue_model.cpp
+  queue_model.hpp
   library_controller.cpp
   library_controller_browse.cpp
+  library_controller_playlists.cpp
   library_controller.hpp
   library_util.hpp
 )
@@ -168,6 +171,23 @@ set_source_files_properties(${MP_QML_DIR}/SmoothScroll.qml PROPERTIES
   QT_RESOURCE_ALIAS SmoothScroll.qml
 )
 
+set_source_files_properties(${MP_QML_DIR}/TrackActions.qml PROPERTIES
+  QT_QML_SINGLETON_TYPE TRUE
+  QT_RESOURCE_ALIAS TrackActions.qml
+)
+set_source_files_properties(${MP_QML_DIR}/TrackMenu.qml PROPERTIES
+  QT_RESOURCE_ALIAS TrackMenu.qml
+)
+set_source_files_properties(${MP_QML_DIR}/Toast.qml PROPERTIES
+  QT_RESOURCE_ALIAS Toast.qml
+)
+set_source_files_properties(${MP_QML_DIR}/QueuePanel.qml PROPERTIES
+  QT_RESOURCE_ALIAS QueuePanel.qml
+)
+set_source_files_properties(${MP_QML_DIR}/PlaylistPage.qml PROPERTIES
+  QT_RESOURCE_ALIAS PlaylistPage.qml
+)
+
 qt_add_qml_module(music_playeah
   URI MusicPlayeah
   VERSION 1.0
@@ -211,6 +231,11 @@ qt_add_qml_module(music_playeah
     ${MP_QML_DIR}/SearchPage.qml
     ${MP_QML_DIR}/WorkPage.qml
     ${MP_QML_DIR}/SmoothScroll.qml
+    ${MP_QML_DIR}/TrackActions.qml
+    ${MP_QML_DIR}/TrackMenu.qml
+    ${MP_QML_DIR}/Toast.qml
+    ${MP_QML_DIR}/QueuePanel.qml
+    ${MP_QML_DIR}/PlaylistPage.qml
 )
 
 qt_add_resources(music_playeah "fonts"

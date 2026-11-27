@@ -15,6 +15,7 @@
 
 #include "core/library/library.hpp"
 #include "core/library/likes.hpp"
+#include "core/library/playlists.hpp"
 #include "core/library/scanner.hpp"
 #include "core/library/search.hpp"
 #include "core/library/search_load.hpp"
@@ -53,6 +54,8 @@ class LibraryController : public QObject {
     // Milestone 4b: bumps whenever a like is added or removed (or the likes were reloaded after a scan), so QML
     // bindings that read `likesRevision` re-ask isLiked(). See LikeState.qml.
     Q_PROPERTY(int likesRevision READ likesRevision NOTIFY likesChanged)
+    // Milestone 5: bumps whenever a playlist is created, renamed, deleted or its tracks change.
+    Q_PROPERTY(int playlistsRevision READ playlistsRevision NOTIFY playlistsChanged)
 
 public:
     explicit LibraryController(QObject* parent = nullptr);
@@ -75,6 +78,7 @@ public:
     int revision() const { return revision_; }
     QString worksSummary() const { return worksSummary_; }
     int likesRevision() const { return likesRevision_; }
+    int playlistsRevision() const { return playlistsRevision_; }
 
     // Adds a music folder (from a FolderDialog) and scans it.
     Q_INVOKABLE void addFolder(const QUrl& folder);
@@ -163,7 +167,31 @@ public:
     // The index is built from the database on the first search after a change; a search takes a few milliseconds.
     Q_INVOKABLE QVariantMap search(const QString& query, const QString& kind = QString());
 
+    // ---- Milestone 5 (library_controller_playlists.cpp): playlists (SPEC §6, D56). Stored in the database; files only through import / export (D57).
+    // Every playlist, A-Z: {id, name, tracks (rows, missing files included)}.
+    Q_INVOKABLE QVariantList playlists();
+    // One playlist: {id, name, tracks (playable), unavailable (rows whose file is missing), durationMs, createdAt, updatedAt};
+    // empty map if there is no such playlist.
+    Q_INVOKABLE QVariantMap playlist(qlonglong id);
+    // The playable rows in order, maps as albumTracks() plus `itemId` (the row; one track may be in a list twice) and
+    // `position`. Rows whose file is missing are left out (they stay in the list and come back with the file, D28).
+    Q_INVOKABLE QVariantList playlistTracks(qlonglong id);
+    // Creates a playlist, optionally with tracks. An empty name picks "New playlist", "New playlist 2", ... Returns its id, 0 on failure.
+    Q_INVOKABLE qlonglong createPlaylist(const QString& name, const QVariantList& trackIds);
+    Q_INVOKABLE bool renamePlaylist(qlonglong id, const QString& name);
+    Q_INVOKABLE bool deletePlaylist(qlonglong id);
+    // Appends tracks; returns how many were added.
+    Q_INVOKABLE int addToPlaylist(qlonglong id, const QVariantList& trackIds);
+    Q_INVOKABLE bool removeFromPlaylist(qlonglong id, qlonglong itemId);
+    Q_INVOKABLE bool movePlaylistItem(qlonglong id, qlonglong itemId, int toPosition);
+    // Playlist files (D57). importPlaylist reads an .m3u / .m3u8 and makes a playlist of the tracks it names that are already
+    // in the library: {ok, id, name, added, total, skipped, message}; no playlist is made when nothing matches.
+    // exportPlaylist writes the playlist as UTF-8 .m3u8, paths relative to the file's folder where possible: {ok, message}.
+    Q_INVOKABLE QVariantMap importPlaylist(const QUrl& file);
+    Q_INVOKABLE QVariantMap exportPlaylist(qlonglong id, const QUrl& file);
+
 signals:
+    void playlistsChanged();
     void foldersChanged();
     void scanningChanged();
     void progressChanged();
@@ -211,6 +239,7 @@ private:
     int revision_ = 0;
     QString worksSummary_;
     int likesRevision_ = 0;
+    int playlistsRevision_ = 0;
     QHash<qint64, qint64> likes_;  // likeKey(kind, id) -> liked_at; the whole table, it stays small
     std::unique_ptr<core::library::SearchIndex> searchIndex_;
     int searchIndexRevision_ = -1;  // `revision_` the index was built at
@@ -221,6 +250,7 @@ private:
     std::unique_ptr<core::library::Library> library_;
     std::unique_ptr<core::library::Scanner> scanner_;
     std::unique_ptr<core::library::Likes> likesStore_;  // after library_: uses its connection
+    std::unique_ptr<core::library::Playlists> playlistsStore_;
 };
 
 }  // namespace mp::app
