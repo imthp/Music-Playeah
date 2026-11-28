@@ -147,6 +147,8 @@ signals:
     // A library track stopped being audible after enough of it was heard to count as a play (D63). `startedAt` is
     // Unix seconds, `playedMs` the time heard; `completed` = it reached its end by itself (not skipped or stopped).
     void playFinished(qlonglong trackId, qlonglong startedAt, qlonglong playedMs, bool completed);
+    // A library track became the audible one (M8a: Last.fm "now playing"). Not sent for files outside the library.
+    void trackAudible(qlonglong trackId);
 
 private:
     class Listener;

@@ -19,6 +19,8 @@ qt_add_executable(music_playeah
   library_controller_history.cpp
   library_controller_metadata.cpp
   library_controller_curation.cpp
+  lastfm_controller.cpp
+  lastfm_controller.hpp
   library_controller.hpp
   library_util.hpp
 )

@@ -609,8 +609,11 @@ void Player::handleTrackStarted(std::uint64_t ticket) {
         if (duration <= 0 && known) {
             duration = status.durationMs;
         }
-        tracker_.start(ticket, item.value(QStringLiteral("id")).toLongLong(), duration, QDateTime::currentSecsSinceEpoch(),
-                       known ? status.positionMs : 0);
+        const qlonglong libraryId = item.value(QStringLiteral("id")).toLongLong();
+        tracker_.start(ticket, libraryId, duration, QDateTime::currentSecsSinceEpoch(), known ? status.positionMs : 0);
+        if (libraryId > 0) {
+            emit trackAudible(libraryId);
+        }
     }
     emit currentChanged();
     refreshNext();  // keeps one track of look-ahead for gapless playback

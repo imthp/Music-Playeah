@@ -453,6 +453,16 @@ DELETE FROM meta WHERE key = 'artist_links';
 )sql");
 }
 
+// v12 (M8a): what the scrobble queue needs beyond artist and title: the album artist and the track number, which Last.fm
+// uses to tell releases apart. The table exists (empty) since v1.
+void migrateToV12(Database& db) {
+    db.exec(R"sql(
+ALTER TABLE scrobble_queue ADD COLUMN album_artist TEXT NOT NULL DEFAULT '';
+ALTER TABLE scrobble_queue ADD COLUMN track_no     INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX idx_scrobble_queue_started ON scrobble_queue(started_at);
+)sql");
+}
+
 struct Migration {
     int version;
     void (*apply)(Database&);
@@ -470,6 +480,7 @@ constexpr Migration kMigrations[] = {
     {9, migrateToV9},
     {10, migrateToV10},
     {11, migrateToV11},
+    {12, migrateToV12},
 };
 
 }  // namespace

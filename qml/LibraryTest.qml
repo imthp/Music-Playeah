@@ -30,6 +30,39 @@ Item {
         font { family: Theme.fontFamily; pixelSize: Theme.sizeCaps; weight: Font.DemiBold; letterSpacing: 0.8; capitalization: Font.AllUppercase }
     }
 
+    // A one-line text field with a placeholder (Last.fm key and secret, M8a). `secret`: shown as dots.
+    component Field: Rectangle {
+        id: field
+        property alias text: input.text
+        property string placeholder
+        property bool secret: false
+        property bool hasValue: false     // something is already saved: the placeholder says so
+        signal accepted()
+        width: 300; height: Theme.hitTarget
+        radius: Theme.radiusInput
+        color: Theme.surfaceCard
+        border { width: 1; color: input.activeFocus ? Theme.textTertiary : Theme.borderButton }
+        TextInput {
+            id: input
+            anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+            verticalAlignment: TextInput.AlignVCenter
+            echoMode: field.secret ? TextInput.Password : TextInput.Normal
+            color: Theme.textPrimary
+            selectByMouse: true
+            clip: true
+            font { family: Theme.fontFamily; pixelSize: Theme.sizeBody }
+            onAccepted: field.accepted()
+        }
+        Text {
+            anchors { fill: parent; leftMargin: 14 }
+            verticalAlignment: Text.AlignVCenter
+            visible: input.text.length === 0
+            text: field.hasValue ? field.placeholder + " saved" : field.placeholder
+            color: Theme.textTertiary
+            font { family: Theme.fontFamily; pixelSize: Theme.sizeBody }
+        }
+    }
+
     component Pill: Rectangle {
         id: pill
         property string text
@@ -264,6 +297,72 @@ Item {
                 wrapMode: Text.Wrap
                 elide: Text.ElideNone
                 text: "Discogs is untested: it was built from Discogs' documentation without trying the real service, so it may fail or crash the app. MusicBrainz needs no token."
+                color: Theme.textTertiary
+                font.pixelSize: Theme.sizeMeta
+            }
+        }
+
+        // Last.fm (M8a): the user's own API account, login, scrobbling.
+        Column {
+            width: parent.width
+            spacing: 10
+            CapsLabel { text: "Last.fm" }
+            Label {
+                width: parent.width
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: Lastfm.state === "connected" ? "Logged in as " + Lastfm.userName + (Lastfm.lastScrobble.length > 0 ? " · last scrobble: " + Lastfm.lastScrobble : "")
+                    : Lastfm.state === "needsLogin" ? "Last.fm no longer accepts the login. Log in again: the " + Lastfm.queued + " waiting scrobbles are kept."
+                    : Lastfm.state === "waiting" ? "A page opened in your browser. Approve the app there, then press \"I approved it\"."
+                    : Lastfm.state === "ready" ? "Your API key is saved. Log in to start scrobbling."
+                    : "Create a free API account at last.fm/api/account/create (any name), then paste its API key and shared secret here."
+                color: Theme.textSecondary
+            }
+            Row {
+                spacing: 12
+                visible: !Lastfm.configured || keyField.text.length > 0 || secretField.text.length > 0
+                Field { id: keyField; placeholder: "API key"; hasValue: Lastfm.configured; onAccepted: secretField.forceActiveFocus() }
+                Field { id: secretField; placeholder: "Shared secret"; secret: true; hasValue: Lastfm.configured; onAccepted: saveKeys.clicked() }
+                Pill {
+                    id: saveKeys
+                    text: "Save"
+                    enabled: keyField.text.trim().length > 0 && secretField.text.trim().length > 0
+                    onClicked: if (Lastfm.saveCredentials(keyField.text, secretField.text)) { keyField.text = ""; secretField.text = ""; }
+                }
+            }
+            Row {
+                spacing: 12
+                Pill {
+                    visible: Lastfm.state === "ready" || Lastfm.state === "needsLogin" || Lastfm.state === "waiting"
+                    primary: Lastfm.state !== "waiting"
+                    text: Lastfm.state === "waiting" ? "Open the page again" : "Log in to Last.fm"
+                    enabled: !Lastfm.busy
+                    onClicked: Lastfm.beginLogin()
+                }
+                Pill { visible: Lastfm.state === "waiting"; primary: true; text: "I approved it"; enabled: !Lastfm.busy; onClicked: Lastfm.finishLogin() }
+                Pill { visible: Lastfm.state === "waiting"; text: "Cancel"; onClicked: Lastfm.cancelLogin() }
+                Pill {
+                    visible: Lastfm.state === "connected"
+                    text: Lastfm.scrobbling ? "Scrobbling: on" : "Scrobbling: off"
+                    onClicked: Lastfm.scrobbling = !Lastfm.scrobbling
+                }
+                Pill { visible: Lastfm.state === "connected" && Lastfm.queued > 0; text: "Send " + Lastfm.queued + " waiting now"; enabled: !Lastfm.busy; onClicked: Lastfm.flushNow() }
+                Pill { visible: Lastfm.state === "connected" || Lastfm.state === "needsLogin"; text: "Log out"; onClicked: Lastfm.logout() }
+                Pill { visible: Lastfm.configured && Lastfm.state !== "waiting"; text: "Remove key"; onClicked: Lastfm.clearCredentials() }
+            }
+            Label {
+                width: parent.width
+                visible: Lastfm.errorText.length > 0
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: Lastfm.errorText
+                color: "#E57373"
+            }
+            Label {
+                width: parent.width
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: "Scrobbles use your corrected tags. Plays made offline wait here and are sent later. Last.fm support is untested against the real service. The key, secret and login are kept in this PC's user settings."
                 color: Theme.textTertiary
                 font.pixelSize: Theme.sizeMeta
             }

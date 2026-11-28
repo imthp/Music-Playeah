@@ -10,6 +10,7 @@
 #include "art_provider.hpp"
 #include "core/text.hpp"
 #include "platform/window_style.hpp"
+#include "lastfm_controller.hpp"
 #include "library_controller.hpp"
 #include "player.hpp"
 
@@ -63,6 +64,16 @@ int main(int argc, char* argv[]) {
         auto* player = engine.singletonInstance<mp::app::Player*>("MusicPlayeah", "Player");
         if (library && player) {
             QObject::connect(player, &mp::app::Player::playFinished, library, &mp::app::LibraryController::logPlay);
+        }
+    }
+
+    // Last.fm (milestone 8a): "now playing" when a track becomes audible, a scrobble when a play counts (D86).
+    {
+        auto* lastfm = engine.singletonInstance<mp::app::LastfmController*>("MusicPlayeah", "Lastfm");
+        auto* player = engine.singletonInstance<mp::app::Player*>("MusicPlayeah", "Player");
+        if (lastfm && player) {
+            QObject::connect(player, &mp::app::Player::trackAudible, lastfm, &mp::app::LastfmController::trackStarted);
+            QObject::connect(player, &mp::app::Player::playFinished, lastfm, &mp::app::LastfmController::playFinished);
         }
     }
 

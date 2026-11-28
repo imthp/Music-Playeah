@@ -30,6 +30,7 @@ add_executable(core_tests
   test_overrides.cpp
   test_musicbrainz.cpp
   test_metadata_7b.cpp
+  test_lastfm.cpp
 )
 # mp_taglib: the library tests write tags into generated WAV files with TagLib itself.
 target_link_libraries(core_tests PRIVATE mp_core mp_options mp_taglib Catch2::Catch2WithMain)

@@ -95,6 +95,12 @@ add_library(mp_core STATIC
   playback/play_queue.hpp
   playback/play_tracker.cpp
   playback/play_tracker.hpp
+  lastfm/lastfm.cpp
+  lastfm/lastfm.hpp
+  lastfm/md5.cpp
+  lastfm/md5.hpp
+  lastfm/scrobble_queue.cpp
+  lastfm/scrobble_queue.hpp
   library/art.cpp
   library/art.hpp
   library/artist_split.cpp
