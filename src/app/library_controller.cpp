@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QLocale>
 #include <QMetaObject>
+#include <QSettings>
 #include <QVariantMap>
 #include <QStandardPaths>
 
@@ -37,6 +38,9 @@ LibraryController::LibraryController(QObject* parent) : QObject(parent) {
         likesStore_ = std::make_unique<core::library::Likes>(library_->db());
         playlistsStore_ = std::make_unique<core::library::Playlists>(library_->db());
         historyStore_ = std::make_unique<core::library::History>(library_->db());
+        includeExternal_ = QSettings().value(QStringLiteral("stats/includeExternal"), true).toBool();
+        historyStore_->setIncludeExternal(includeExternal_);
+        externalPlays_ = static_cast<int>(library_->db().scalarInt("SELECT COUNT(*) FROM external_plays"));
         onlineCache_ = std::make_unique<core::library::OnlineCache>(library_->db());
         overridesStore_ = std::make_unique<core::library::Overrides>(library_->db());
         online_ = std::make_unique<OnlineClient>(onlineCache_.get());

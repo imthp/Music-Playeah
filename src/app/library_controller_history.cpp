@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QLocale>
+#include <QSettings>
 
 #include <algorithm>
 #include <exception>
@@ -48,6 +49,34 @@ void LibraryController::logPlay(qlonglong trackId, qlonglong startedAt, qlonglon
     }
 }
 
+void LibraryController::setIncludeExternal(bool on) {
+    if (includeExternal_ == on) {
+        return;
+    }
+    includeExternal_ = on;
+    QSettings().setValue(QStringLiteral("stats/includeExternal"), on);
+    if (historyStore_) {
+        historyStore_->setIncludeExternal(on);
+    }
+    ++historyRevision_;
+    emit externalChanged();
+    emit historyChanged();
+}
+
+void LibraryController::lastfmHistoryChanged() {
+    if (!historyStore_ || !library_) {
+        return;
+    }
+    try {
+        externalPlays_ = static_cast<int>(library_->db().scalarInt("SELECT COUNT(*) FROM external_plays"));
+    } catch (const std::exception& e) {
+        setError(QString::fromUtf8(e.what()));
+    }
+    ++historyRevision_;
+    emit externalChanged();
+    emit historyChanged();
+}
+
 bool LibraryController::removePlay(qlonglong playId) {
     if (!historyStore_) {
         return false;
@@ -55,6 +84,10 @@ bool LibraryController::removePlay(qlonglong playId) {
     try {
         const bool removed = historyStore_->remove(playId);
         if (removed) {
+            if (playId >= core::library::kExternalPlayIdBase && library_) {
+                externalPlays_ = static_cast<int>(library_->db().scalarInt("SELECT COUNT(*) FROM external_plays"));
+                emit externalChanged();
+            }
             ++historyRevision_;
             emit historyChanged();
         }
@@ -88,7 +121,9 @@ QVariantList LibraryController::recentPlays(int limit, qlonglong beforeStartedAt
                         {"artHash", fromUtf8(r.artHash)},
                         {"durationMs", ll(r.durationMs)},
                         {"workId", ll(r.workId)},
-                        {"missing", r.missing}});
+                        {"missing", r.missing},
+                        {"external", r.external},
+                        {"imageUrl", fromUtf8(r.imageUrl)}});
         }
     } catch (const std::exception& e) {
         setError(QString::fromUtf8(e.what()));
@@ -117,7 +152,11 @@ ChosenPeriod choose(const QString& name) {
 QVariantList artistRows(const std::vector<core::library::RankedArtist>& list) {
     QVariantList out;
     for (const auto& a : list) {
-        out << map({{"id", ll(a.id)}, {"name", fromUtf8(a.name)}, {"plays", ll(a.plays)}, {"listeningMs", ll(a.listeningMs)}});
+        out << map({{"id", ll(a.id)},
+                    {"name", fromUtf8(a.name)},
+                    {"plays", ll(a.plays)},
+                    {"listeningMs", ll(a.listeningMs)},
+                    {"external", a.external}});
     }
     return out;
 }
@@ -183,24 +222,42 @@ QVariantList timelineRows(const std::vector<core::library::DayListening>& days, 
 
 }  // namespace
 
-// Tracks as full rows (playable, with the album's cover) plus their counts in the period. tracksByIds leaves out missing
-// files, so more are asked for than are shown.
+// Tracks as full rows (playable, with the album's cover) plus their counts in the period, in ranked order. tracksByIds
+// leaves out missing files, so more are asked for than are shown. Songs heard elsewhere (M8b) are rows of their own kind:
+// {id: 0, external: true, title, artist, album, imageUrl, periodPlays, periodMs}, not playable.
 QVariantList LibraryController::rankedTrackRows(const std::vector<core::library::RankedTrack>& ranked, int limit) {
     QVariantList ids;
-    QHash<qlonglong, std::pair<qlonglong, qlonglong>> counts;
     for (const auto& t : ranked) {
-        ids << ll(t.id);
-        counts.insert(ll(t.id), {ll(t.plays), ll(t.listeningMs)});
+        if (!t.external) {
+            ids << ll(t.id);
+        }
+    }
+    QHash<qlonglong, QVariantMap> rows;
+    for (const QVariant& v : tracksByIds(ids)) {
+        const QVariantMap m = v.toMap();
+        rows.insert(m.value(QStringLiteral("id")).toLongLong(), m);
     }
     QVariantList out;
-    for (const QVariant& v : tracksByIds(ids)) {
+    for (const auto& t : ranked) {
         if (out.size() >= limit) {
             break;
         }
-        QVariantMap m = v.toMap();
-        const auto c = counts.value(m.value(QStringLiteral("id")).toLongLong());
-        m.insert(QStringLiteral("periodPlays"), c.first);
-        m.insert(QStringLiteral("periodMs"), c.second);
+        QVariantMap m;
+        if (t.external) {
+            m = map({{"id", 0},
+                     {"external", true},
+                     {"title", fromUtf8(t.title)},
+                     {"artist", fromUtf8(t.artist)},
+                     {"album", fromUtf8(t.album)},
+                     {"imageUrl", fromUtf8(t.imageUrl)}});
+        } else if (rows.contains(ll(t.id))) {
+            m = rows.value(ll(t.id));
+            m.insert(QStringLiteral("external"), false);
+        } else {
+            continue;
+        }
+        m.insert(QStringLiteral("periodPlays"), ll(t.plays));
+        m.insert(QStringLiteral("periodMs"), ll(t.listeningMs));
         out << m;
     }
     return out;
@@ -228,7 +285,9 @@ QVariantMap LibraryController::stats(const QString& period) {
                                                   {"completed", ll(t.completed)},
                                                   {"artists", ll(t.artists)},
                                                   {"newArtists", ll(t.newArtists)},
-                                                  {"days", ll(t.days)}}));
+                                                  {"days", ll(t.days)},
+                                                  {"externalPlays", ll(t.externalPlays)},
+                                                  {"externalMs", ll(t.externalMs)}}));
         if (c.days > 0) {
             const std::int64_t prevFrom = c.todayStart.addDays(-(2 * c.days - 1)).toSecsSinceEpoch();
             const auto prev = h.totals({prevFrom, p.from});
@@ -255,12 +314,15 @@ QVariantMap LibraryController::stats(const QString& period) {
                            {"artist", fromUtf8(a.artist)},
                            {"artHash", fromUtf8(a.artHash)},
                            {"plays", ll(a.plays)},
-                           {"listeningMs", ll(a.listeningMs)}});
+                           {"listeningMs", ll(a.listeningMs)},
+                           {"external", a.external},
+                           {"imageUrl", fromUtf8(a.imageUrl)}});
         }
         out.insert(QStringLiteral("albums"), albums);
         out.insert(QStringLiteral("tracks"), rankedTrackRows(h.topTracks(p, 20), 8));
-        // Genres: share of the period's listening time (the genre times add up to it, D66).
-        out.insert(QStringLiteral("genres"), genreRows(h.topGenres(p, 8), t.listeningMs));
+        // Genres: share of the period's listening time in the library (the genre times add up to it, D66). Listening
+        // elsewhere has no genre tag and is left out of both sides.
+        out.insert(QStringLiteral("genres"), genreRows(h.topGenres(p, 8), t.listeningMs - t.externalMs));
 
         QVariantList works;
         for (const auto& w : h.topWorks(p, 8)) {
@@ -300,11 +362,12 @@ QVariantMap LibraryController::hourStats(const QString& period, int hourFrom, in
         out.insert(QStringLiteral("totals"), map({{"listeningMs", ll(t.listeningMs)},
                                                   {"plays", ll(t.plays)},
                                                   {"artists", ll(t.artists)},
-                                                  {"days", ll(t.days)}}));
+                                                  {"days", ll(t.days)},
+                                                  {"externalPlays", ll(t.externalPlays)}}));
         out.insert(QStringLiteral("share"), all.listeningMs > 0 ? static_cast<double>(t.listeningMs) / static_cast<double>(all.listeningMs) : 0.0);
         out.insert(QStringLiteral("artists"), artistRows(h.topArtists(p, 5)));
         out.insert(QStringLiteral("tracks"), rankedTrackRows(h.topTracks(p, 12), 5));
-        out.insert(QStringLiteral("genres"), genreRows(h.topGenres(p, 4), t.listeningMs));
+        out.insert(QStringLiteral("genres"), genreRows(h.topGenres(p, 4), t.listeningMs - t.externalMs));
     } catch (const std::exception& e) {
         setError(QString::fromUtf8(e.what()));
     }

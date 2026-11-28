@@ -95,6 +95,8 @@ add_library(mp_core STATIC
   playback/play_queue.hpp
   playback/play_tracker.cpp
   playback/play_tracker.hpp
+  lastfm/history_import.cpp
+  lastfm/history_import.hpp
   lastfm/lastfm.cpp
   lastfm/lastfm.hpp
   lastfm/md5.cpp

@@ -1,6 +1,7 @@
 #include "lastfm_controller.hpp"
 
 #include <QDateTime>
+#include <QLocale>
 #include <QDesktopServices>
 #include <QDir>
 #include <QNetworkReply>
@@ -27,8 +28,12 @@ constexpr auto kKeySecret = "lastfm/secret";
 constexpr auto kKeySession = "lastfm/sessionKey";
 constexpr auto kKeyUser = "lastfm/user";
 constexpr auto kKeyEnabled = "lastfm/enabled";
+constexpr auto kKeyImportUser = "lastfm/importUser";  // M8b: whose history to read when nobody is logged in
 
 constexpr int kTimeoutMs = 20'000;
+constexpr int kPullIntervalMs = 30 * 60 * 1000;  // D69: new scrobbles are pulled every 30 minutes
+constexpr int kPageGapMs = 250;                  // between history pages: Last.fm asks for at most about 5 requests a second
+constexpr int kMaxPageRetries = 5;               // "try later" answers in a row before an import stops (it can be continued)
 constexpr int kMaxAttemptsBeforeDrop = 8;  // an entry Last.fm keeps refusing for a reason other than "try later"
 
 QString userAgent() {
@@ -38,6 +43,13 @@ QString userAgent() {
 }
 
 std::string utf8(const QString& s) { return s.toStdString(); }
+
+QString ago(qint64 seconds) {
+    if (seconds < 90) return QObject::tr("just now");
+    if (seconds < 90 * 60) return QObject::tr("%1 minutes ago").arg(seconds / 60);
+    if (seconds < 36 * 3600) return QObject::tr("%1 hours ago").arg(seconds / 3600);
+    return QObject::tr("%1 days ago").arg(seconds / 86400);
+}
 QString fromUtf8(const std::string& s) { return QString::fromStdString(s); }
 
 QString cleanKey(const QString& text) {
@@ -64,6 +76,22 @@ LastfmController::LastfmController(QObject* parent) : QObject(parent) {
     if (open()) {
         refreshQueued();
     }
+    // History import (M8b): once the whole history has been read, new scrobbles are pulled a little after start and then
+    // every 30 minutes.
+    pullTimer_.setInterval(kPullIntervalMs);
+    connect(&pullTimer_, &QTimer::timeout, this, [this] {
+        if (importComplete_ && !importing()) pullNow();
+    });
+    rematchTimer_.setSingleShot(true);
+    connect(&rematchTimer_, &QTimer::timeout, this, &LastfmController::rematchNow);
+    QTimer::singleShot(20'000, this, [this] {
+        refreshImportSummary();
+        emit importChanged();
+        if (importComplete_ && configured() && !importUser().isEmpty()) {
+            pullNow();
+            pullTimer_.start();
+        }
+    });
 }
 
 LastfmController::~LastfmController() = default;
@@ -140,6 +168,9 @@ bool LastfmController::saveCredentials(const QString& apiKeyText, const QString&
 }
 
 void LastfmController::clearCredentials() {
+    if (importing()) {
+        cancelImport();
+    }
     QSettings settings;
     settings.remove(kKeyApi);
     settings.remove(kKeySecret);
@@ -202,7 +233,17 @@ void LastfmController::post(const lf::Params& params, Callback done) {
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
     request.setHeader(QNetworkRequest::UserAgentHeader, userAgent());
     const QByteArray body = QByteArray::fromStdString(lf::signedBody(params, utf8(secret())));
-    QNetworkReply* reply = nam_.post(request, body);
+    watch(nam_.post(request, body), std::move(done));
+}
+
+// A public, unsigned request (user.getRecentTracks): the parameters are in the URL.
+void LastfmController::get(const QUrl& url, Callback done) {
+    QNetworkRequest request{url};
+    request.setHeader(QNetworkRequest::UserAgentHeader, userAgent());
+    watch(nam_.get(request), std::move(done));
+}
+
+void LastfmController::watch(QNetworkReply* reply, Callback done) {
     QPointer<LastfmController> self(this);
     connect(reply, &QNetworkReply::finished, this, [self, reply, done = std::move(done)] {
         reply->deleteLater();
@@ -453,6 +494,252 @@ void LastfmController::clearQueue() {
         }
         refreshQueued();
     }
+}
+
+// ---- history import (M8b, SPEC §8, D69) -------------------------------------------------------------------------------
+
+QString LastfmController::importUser() const {
+    const QString typed = QSettings().value(kKeyImportUser).toString().trimmed();
+    return typed.isEmpty() ? userName() : typed;
+}
+
+double LastfmController::importProgress() const {
+    if (importMode_ != ImportMode::Full || importPages_ <= 0) return -1.0;
+    return std::clamp(static_cast<double>(importPage_ - 1) / importPages_, 0.0, 1.0);
+}
+
+void LastfmController::setImportUser(const QString& name) {
+    const QString clean = name.trimmed();
+    if (clean == QSettings().value(kKeyImportUser).toString()) return;
+    QSettings().setValue(kKeyImportUser, clean);
+    importError_.clear();
+    refreshImportSummary();
+    emit importChanged();
+}
+
+void LastfmController::refreshImportSummary() {
+    importSummary_.clear();
+    importComplete_ = false;
+    const QString user = importUser();
+    if (user.isEmpty() || !open()) return;
+    try {
+        lf::HistoryImport reader(*db_, utf8(user));
+        const lf::ImportState st = reader.state();
+        importComplete_ = st.complete;
+        if (st.imported > 0 || st.complete) {
+            importSummary_ = tr("%1 scrobbles read: %2 matched your library, %3 are not in it.")
+                                 .arg(QLocale().toString(static_cast<qlonglong>(st.imported)),
+                                      QLocale().toString(static_cast<qlonglong>(st.matched)),
+                                      QLocale().toString(static_cast<qlonglong>(st.external)));
+            if (st.complete && st.lastRun > 0) {
+                importSummary_ += tr(" Checked %1.").arg(ago(QDateTime::currentSecsSinceEpoch() - st.lastRun));
+            } else if (!st.complete) {
+                importSummary_ += tr(" Not finished: import again to carry on.");
+            }
+        }
+    } catch (const std::exception& e) {
+        importError_ = QString::fromUtf8(e.what());
+    }
+}
+
+void LastfmController::importHistory(bool again) { startImport(ImportMode::Full, again); }
+
+void LastfmController::pullNow() { startImport(ImportMode::Pull, false); }
+
+void LastfmController::startImport(ImportMode mode, bool again) {
+    if (importing()) return;
+    if (!configured()) {
+        importError_ = tr("Add your Last.fm API key first (above).");
+        emit importChanged();
+        return;
+    }
+    const QString user = importUser();
+    if (user.isEmpty()) {
+        importError_ = tr("Type your Last.fm user name, or log in.");
+        emit importChanged();
+        return;
+    }
+    if (!open()) return;
+    try {
+        import_ = std::make_unique<lf::HistoryImport>(*db_, utf8(user));
+        if (mode == ImportMode::Full && again) {
+            import_->restart();
+        }
+        if (mode == ImportMode::Pull && !import_->state().complete) {
+            mode = ImportMode::Full;  // nothing to pull new scrobbles onto: read the history first
+        }
+        importStartedAt_ = QDateTime::currentSecsSinceEpoch();
+        importWindow_ = import_->window(importStartedAt_);
+        matcher_ = std::make_unique<lf::TrackMatcher>(*db_);
+    } catch (const std::exception& e) {
+        import_.reset();
+        importError_ = QString::fromUtf8(e.what());
+        emit importChanged();
+        return;
+    }
+    importMode_ = mode;
+    importCancelled_ = false;
+    importPage_ = 1;
+    importPages_ = 1;
+    importRead_ = 0;
+    importStored_ = 0;
+    importRetries_ = 0;
+    importError_.clear();
+    importText_ = tr("Asking Last.fm…");
+    emit importChanged();
+    requestImportPage();
+}
+
+void LastfmController::cancelImport() {
+    if (!importing()) return;
+    importCancelled_ = true;
+    importText_ = tr("Stopping…");
+    emit importChanged();
+}
+
+void LastfmController::requestImportPage() {
+    const lf::Params params = lf::recentTracksParams(utf8(apiKey()), utf8(importUser()), importPage_, importWindow_.from, importWindow_.to);
+    get(QUrl(QString::fromStdString(lf::getUrl(params))), [this](const Reply& r) { importPageArrived(r); });
+}
+
+void LastfmController::importPageArrived(const Reply& r) {
+    if (!importing()) return;
+    if (importCancelled_) {
+        endImport({});
+        return;
+    }
+    if (!r.ok) {
+        const QString user = importUser();
+        if (r.api.code == 6) {
+            endImport(tr("Last.fm does not know a user called %1.").arg(user));
+        } else if (r.api.code == 17) {
+            endImport(tr("%1's listening history is private. Make it public in Last.fm's privacy settings, then try again.").arg(user));
+        } else if (r.api.failure == lf::Failure::Auth) {
+            endImport(tr("Last.fm refused the API key (%1). Check the key in Settings.").arg(fromUtf8(r.api.message)));
+        } else if (r.api.failure == lf::Failure::Permanent) {
+            endImport(tr("Last.fm refused the request: %1").arg(fromUtf8(r.api.message)));
+        } else {
+            // Busy, offline, rate limited: wait and ask again for the same page.
+            if (++importRetries_ > kMaxPageRetries) {
+                endImport(tr("Could not get through to Last.fm. What was read is kept; import again to carry on."));
+                return;
+            }
+            importText_ = tr("Last.fm is busy; trying again…");
+            emit importChanged();
+            QTimer::singleShot(importRetries_ * 5000, this, [this] {
+                if (!importing()) return;
+                importCancelled_ ? endImport({}) : requestImportPage();
+            });
+        }
+        return;
+    }
+    const auto page = lf::parseRecentTracks(r.body.toStdString());
+    if (!page) {
+        endImport(tr("Last.fm sent an answer this app does not understand."));
+        return;
+    }
+    importRetries_ = 0;
+    importPages_ = std::max(page->totalPages, 1);
+    try {
+        const lf::ImportCounts counts = import_->apply(page->entries, *matcher_);
+        importRead_ += static_cast<int>(page->entries.size());
+        importStored_ += counts.matched + counts.external;
+    } catch (const std::exception& e) {
+        endImport(tr("Could not store the scrobbles: %1").arg(QString::fromUtf8(e.what())));
+        return;
+    }
+    if (importMode_ == ImportMode::Full) {
+        importText_ = tr("Reading page %1 of %2 · %3 scrobbles so far").arg(importPage_).arg(importPages_).arg(importRead_);
+    } else {
+        importText_ = tr("Checking for new scrobbles…");
+    }
+    emit importChanged();
+    if (page->entries.empty() || importPage_ >= importPages_) {
+        endImport({});
+        return;
+    }
+    ++importPage_;
+    QTimer::singleShot(kPageGapMs, this, [this] {
+        if (!importing()) return;
+        importCancelled_ ? endImport({}) : requestImportPage();
+    });
+}
+
+void LastfmController::endImport(const QString& error) {
+    const ImportMode mode = importMode_;
+    const bool finished = error.isEmpty() && !importCancelled_;
+    QString failure = error;
+    int moved = 0;
+    try {
+        if (import_ && finished) {
+            const std::int64_t now = QDateTime::currentSecsSinceEpoch();
+            if (mode == ImportMode::Full) {
+                import_->finishFull(now);
+                // Songs that were not in the library when the import started may be by now.
+                lf::TrackMatcher fresh(*db_);
+                moved = lf::rematchExternal(*db_, fresh);
+                libraryDirty_ = false;
+            } else {
+                import_->finishPull(now);
+            }
+        }
+    } catch (const std::exception& e) {
+        failure = QString::fromUtf8(e.what());
+    }
+    import_.reset();
+    matcher_.reset();
+    importMode_ = ImportMode::None;
+    importCancelled_ = false;
+    importError_ = failure;
+    importText_.clear();
+    refreshImportSummary();
+    if (importComplete_ && configured() && !pullTimer_.isActive()) {
+        pullTimer_.start();
+    }
+    emit importChanged();
+    if (importStored_ > 0 || moved > 0) {
+        emit historyImported();
+    }
+}
+
+void LastfmController::libraryChanged() {
+    libraryDirty_ = true;
+    rematchTimer_.start(15'000);
+}
+
+// The library gained or fixed tracks: external plays that match one now become ordinary plays.
+void LastfmController::rematchNow() {
+    if (importing() || !libraryDirty_ || !open()) return;
+    libraryDirty_ = false;
+    try {
+        if (lf::externalPlayCount(*db_) == 0) return;
+        const lf::TrackMatcher matcher(*db_);
+        if (lf::rematchExternal(*db_, matcher) > 0) {
+            refreshImportSummary();
+            emit importChanged();
+            emit historyImported();
+        }
+    } catch (const std::exception& e) {
+        importError_ = QString::fromUtf8(e.what());
+        emit importChanged();
+    }
+}
+
+void LastfmController::forgetImported() {
+    if (importing() || !open()) return;
+    try {
+        lf::forgetImported(*db_);
+    } catch (const std::exception& e) {
+        importError_ = QString::fromUtf8(e.what());
+        emit importChanged();
+        return;
+    }
+    import_.reset();
+    importError_.clear();
+    pullTimer_.stop();
+    refreshImportSummary();
+    emit importChanged();
+    emit historyImported();
 }
 
 }  // namespace mp::app

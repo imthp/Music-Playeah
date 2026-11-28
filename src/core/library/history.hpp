@@ -22,6 +22,11 @@ namespace mp::core::library {
 // day and calendar days are worked out by SQLite with `dayModifier` ("localtime" in the app; tests pass a no-op
 // modifier such as "+0 seconds" so the result does not depend on the machine's time zone).
 //
+// Listening outside this app (M8b, D69): scrobbles read back from Last.fm that match no library track are kept in
+// `external_plays`. With setIncludeExternal(true) they count in the totals, the days and hours, Top artists / albums /
+// tracks and the history list, marked `external` ("Not in your library"). Genres and works stay library-only: Last.fm
+// knows neither. Scrobbles that did match a track are ordinary rows in `plays` (source 'lastfm') and always count.
+//
 // Counting (D64): artists, albums and tracks are ranked by plays, ties by listening time. A *work* is ranked by
 // listens: plays of its movements from one recording (work + album) that follow each other in the history, with no
 // more than 10 minutes between one ending and the next starting, are one listen. Otherwise a symphony would count
@@ -41,7 +46,14 @@ struct HistoryRow {
     std::int64_t durationMs = 0;
     std::int64_t workId = 0;
     bool missing = false;  // the file is gone (D28): shown, not playable
+    // Listening outside the app (M8b): trackId and albumId are 0, playId is above kExternalPlayIdBase, the cover is a URL.
+    bool external = false;
+    std::string imageUrl;
 };
+
+// External plays share the history list with real ones: their play id is their row id plus this, so one (time, id) cursor
+// pages through both and removePlay can tell them apart.
+inline constexpr std::int64_t kExternalPlayIdBase = 1'000'000'000'000;
 
 struct Period {
     std::int64_t from = 0;  // inclusive
@@ -66,6 +78,10 @@ struct HistoryTotals {
     std::int64_t artists = 0;     // distinct track artists heard
     std::int64_t newArtists = 0;  // of those, heard for the first time ever in this period
     std::int64_t days = 0;        // calendar days with at least one play
+    // Of `plays` / `listeningMs`, what came from outside the app (0 unless setIncludeExternal(true)). Genres are worked out
+    // from the rest.
+    std::int64_t externalPlays = 0;
+    std::int64_t externalMs = 0;
 };
 
 struct Streak {
@@ -75,10 +91,11 @@ struct Streak {
 };
 
 struct RankedArtist {
-    std::int64_t id = 0;
+    std::int64_t id = 0;  // 0 = not in the library (external)
     std::string name;
     std::int64_t plays = 0;
     std::int64_t listeningMs = 0;
+    bool external = false;
 };
 
 struct RankedAlbum {
@@ -88,12 +105,20 @@ struct RankedAlbum {
     std::string artHash;
     std::int64_t plays = 0;
     std::int64_t listeningMs = 0;
+    bool external = false;  // not in the library: id is 0, the cover is imageUrl
+    std::string imageUrl;
 };
 
 struct RankedTrack {
-    std::int64_t id = 0;
+    std::int64_t id = 0;  // 0 = not in the library (external): the fields below say what it is
     std::int64_t plays = 0;
     std::int64_t listeningMs = 0;
+    bool external = false;
+    std::string title;
+    std::string artist;
+    std::string album;
+    std::string imageUrl;
+    std::int64_t lastAt = 0;  // when it was last played in the period (breaks ties: newest first)
 };
 
 struct RankedWork {
@@ -120,9 +145,14 @@ class History {
 public:
     explicit History(Database& db, std::string dayModifier = "localtime") : db_(db), dayModifier_(std::move(dayModifier)) {}
 
+    // Counts listening outside the app too (see above). Off by default.
+    void setIncludeExternal(bool on) { includeExternal_ = on; }
+    bool includeExternal() const { return includeExternal_; }
+
     // Writes one play; returns its id. Throws (DatabaseError) for an unknown track id (foreign key).
     std::int64_t log(const playback::FinishedPlay& play);
-    // Takes one play out of the history (a play logged by mistake). False if there is no such play.
+    // Takes one play out of the history (a play logged by mistake; an external play by its id above kExternalPlayIdBase).
+    // False if there is no such play.
     bool remove(std::int64_t playId);
 
     // Newest first. `before`: continue after this row (its startedAt and playId); nothing = from the newest.
@@ -152,8 +182,12 @@ private:
     // Prepares `sql` with its "{P}" replaced by the period's condition (alias p = plays) and binds it.
     Statement prepareFor(const Period& p, std::string sql);
 
+    // Plays in the period for the time-only queries: plays alone, or plays and external plays (started_at, played_ms, completed).
+    std::string events() const;
+
     Database& db_;
     std::string dayModifier_;
+    bool includeExternal_ = false;
 };
 
 }  // namespace mp::core::library

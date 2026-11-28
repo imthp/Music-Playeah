@@ -75,6 +75,14 @@ int main(int argc, char* argv[]) {
             QObject::connect(player, &mp::app::Player::trackAudible, lastfm, &mp::app::LastfmController::trackStarted);
             QObject::connect(player, &mp::app::Player::playFinished, lastfm, &mp::app::LastfmController::playFinished);
         }
+        // History import (milestone 8b, D69): what was read back from Last.fm refreshes the stats; a changed library
+        // lets listening kept as "not in your library" be matched again.
+        auto* library = engine.singletonInstance<mp::app::LibraryController*>("MusicPlayeah", "Library");
+        if (lastfm && library) {
+            QObject::connect(lastfm, &mp::app::LastfmController::historyImported, library,
+                             &mp::app::LibraryController::lastfmHistoryChanged);
+            QObject::connect(library, &mp::app::LibraryController::revisionChanged, lastfm, &mp::app::LastfmController::libraryChanged);
+        }
     }
 
     // Milestone 2 test aid: `music_playeah.exe "D:\Music\Some Album"` opens and plays that folder

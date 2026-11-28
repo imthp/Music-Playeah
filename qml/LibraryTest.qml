@@ -366,6 +366,79 @@ Item {
                 color: Theme.textTertiary
                 font.pixelSize: Theme.sizeMeta
             }
+
+            // Listening history (M8b, D69): read the account's scrobbles back, so listening elsewhere shows in the stats.
+            CapsLabel { visible: Lastfm.configured; text: "Listening elsewhere" }
+            Label {
+                visible: Lastfm.configured
+                width: parent.width
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: Lastfm.importing ? Lastfm.importText
+                    : Lastfm.importSummary.length > 0 ? Lastfm.importSummary
+                    : "Read your Last.fm history once, and everything you play elsewhere (Tidal, your phone) shows up in History & Stats. Songs you own are matched to your library; the rest is kept as “not in your library”. Nothing is ever written to Last.fm."
+                color: Theme.textSecondary
+            }
+            Row {
+                spacing: 12
+                visible: Lastfm.configured && !Lastfm.loggedIn && !Lastfm.importing
+                Field {
+                    id: importUserField
+                    placeholder: "Your Last.fm user name"
+                    hasValue: Lastfm.importUser.length > 0
+                    onAccepted: Lastfm.setImportUser(text)
+                    Component.onCompleted: text = Lastfm.importUser
+                }
+                Pill { text: "Save name"; enabled: importUserField.text.trim().length > 0; onClicked: Lastfm.setImportUser(importUserField.text) }
+            }
+            Rectangle {
+                visible: Lastfm.importing && Lastfm.importProgress >= 0
+                width: Math.min(parent.width, 340); height: 6; radius: 3
+                color: Theme.surfaceCard
+                Rectangle { width: parent.width * Lastfm.importProgress; height: parent.height; radius: 3; color: Theme.accent }
+            }
+            Row {
+                spacing: 12
+                visible: Lastfm.configured
+                Pill {
+                    visible: !Lastfm.importing && !Lastfm.importComplete
+                    primary: true
+                    text: Lastfm.importSummary.length > 0 ? "Carry on importing" : "Import my Last.fm history"
+                    enabled: Lastfm.importUser.length > 0
+                    onClicked: Lastfm.importHistory(false)
+                }
+                Pill { visible: !Lastfm.importing && Lastfm.importComplete; text: "Check for new scrobbles now"; onClicked: Lastfm.pullNow() }
+                Pill { visible: !Lastfm.importing && Lastfm.importComplete; text: "Read everything again"; onClicked: Lastfm.importHistory(true) }
+                Pill { visible: Lastfm.importing; text: "Cancel"; onClicked: Lastfm.cancelImport() }
+                Pill {
+                    id: forgetPill
+                    property bool sure: false
+                    visible: !Lastfm.importing && Lastfm.importSummary.length > 0
+                    text: sure ? "Really forget it? Click again" : "Forget imported listening"
+                    onClicked: {
+                        if (sure) { sure = false; Lastfm.forgetImported(); }
+                        else { sure = true; forgetTimer.restart(); }
+                    }
+                    Timer { id: forgetTimer; interval: 4000; onTriggered: forgetPill.sure = false }
+                }
+            }
+            Label {
+                width: parent.width
+                visible: Lastfm.importError.length > 0
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: Lastfm.importError
+                color: "#E57373"
+            }
+            Label {
+                visible: Lastfm.configured
+                width: parent.width
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: "Needs the API key, not a login, and a public listening history on Last.fm. New scrobbles are fetched every 30 minutes once the history has been read. Your own plays that this app scrobbled are not counted twice. Untested against the real service."
+                color: Theme.textTertiary
+                font.pixelSize: Theme.sizeMeta
+            }
         }
     }
 

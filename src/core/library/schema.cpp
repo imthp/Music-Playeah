@@ -463,6 +463,47 @@ CREATE INDEX idx_scrobble_queue_started ON scrobble_queue(started_at);
 )sql");
 }
 
+
+// v13 (M8b, D69, D89): listening that did not happen in this app, read back from Last.fm.
+//  - `plays.source`: 'app' (logged here) or 'lastfm' (a scrobble matched to a library track). One Last.fm play of a
+//    track at a given second exists once (the partial unique index), so reading the same scrobbles twice is harmless.
+//  - `external_plays`: scrobbles that match no library track. The *_key columns are the matching keys (core/lastfm/
+//    history_import), kept so a later scan can move a play over to `plays` once its album is in the library.
+//  - `lastfm_import`: where the import is up to, per Last.fm user.
+void migrateToV13(Database& db) {
+    db.exec(R"sql(
+ALTER TABLE plays ADD COLUMN source TEXT NOT NULL DEFAULT 'app';
+CREATE UNIQUE INDEX idx_plays_lastfm ON plays(track_id, started_at) WHERE source = 'lastfm';
+
+CREATE TABLE external_plays (
+  id           INTEGER PRIMARY KEY,
+  artist       TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  album        TEXT NOT NULL DEFAULT '',
+  artist_key   TEXT NOT NULL,
+  title_key    TEXT NOT NULL,
+  album_key    TEXT NOT NULL DEFAULT '',
+  artist_mbid  TEXT NOT NULL DEFAULT '',
+  album_mbid   TEXT NOT NULL DEFAULT '',
+  track_mbid   TEXT NOT NULL DEFAULT '',
+  played_at    INTEGER NOT NULL,
+  duration_s   INTEGER,                       -- NULL = unknown (the stats assume 3.5 minutes)
+  image_url    TEXT NOT NULL DEFAULT '',
+  uid          TEXT                           -- for sync (D70); unused until then
+);
+CREATE UNIQUE INDEX idx_external_once   ON external_plays(played_at, artist_key, title_key);
+CREATE INDEX        idx_external_artist ON external_plays(artist_key);
+
+CREATE TABLE lastfm_import (
+  username    TEXT PRIMARY KEY,               -- as typed, compared without case
+  newest_ts   INTEGER NOT NULL DEFAULT 0,     -- newest scrobble read so far
+  cursor_to   INTEGER NOT NULL DEFAULT 0,     -- an unfinished full import continues below this time
+  complete    INTEGER NOT NULL DEFAULT 0,     -- 1 = the whole history was read once
+  last_run    INTEGER NOT NULL DEFAULT 0      -- the counts are not kept here: they are counted from plays / external_plays
+);
+)sql");
+}
+
 struct Migration {
     int version;
     void (*apply)(Database&);
@@ -481,6 +522,7 @@ constexpr Migration kMigrations[] = {
     {10, migrateToV10},
     {11, migrateToV11},
     {12, migrateToV12},
+    {13, migrateToV13},
 };
 
 }  // namespace

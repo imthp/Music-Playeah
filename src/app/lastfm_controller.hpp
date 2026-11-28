@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 
+#include "core/lastfm/history_import.hpp"
 #include "core/lastfm/lastfm.hpp"
 #include "core/lastfm/scrobble_queue.hpp"
 #include "core/library/database.hpp"
@@ -50,6 +51,20 @@ class LastfmController : public QObject {
     Q_PROPERTY(QString errorText READ errorText NOTIFY errorTextChanged)
     Q_PROPERTY(QString lastScrobble READ lastScrobble NOTIFY lastScrobbleChanged)
 
+    // Milestone 8b (D69): reading the account's scrobbles back, so listening elsewhere (Tidal, a phone) shows in the stats.
+    // The user whose history is read: the one typed in Settings, else the one logged in. Needs an API key, not a login.
+    Q_PROPERTY(QString importUser READ importUser NOTIFY importChanged)
+    Q_PROPERTY(bool importing READ importing NOTIFY importChanged)
+    // The whole history has been read once: from then on only new scrobbles are asked for, every 30 minutes.
+    Q_PROPERTY(bool importComplete READ importComplete NOTIFY importChanged)
+    // 0..1 while a full import runs; -1 when unknown.
+    Q_PROPERTY(double importProgress READ importProgress NOTIFY importChanged)
+    // "Reading page 3 of 12 · 400 scrobbles so far" while running.
+    Q_PROPERTY(QString importText READ importText NOTIFY importChanged)
+    // "2,345 scrobbles read: 1,900 matched your library, 445 are not in it. Checked 12 minutes ago." (empty before any import)
+    Q_PROPERTY(QString importSummary READ importSummary NOTIFY importChanged)
+    Q_PROPERTY(QString importError READ importError NOTIFY importChanged)
+
 public:
     explicit LastfmController(QObject* parent = nullptr);
     ~LastfmController() override;
@@ -66,6 +81,13 @@ public:
     QString subtitle() const;
     QString errorText() const { return error_; }
     QString lastScrobble() const { return lastScrobble_; }
+    QString importUser() const;
+    bool importing() const { return importMode_ != ImportMode::None; }
+    bool importComplete() const { return importComplete_; }
+    double importProgress() const;
+    QString importText() const { return importText_; }
+    QString importSummary() const { return importSummary_; }
+    QString importError() const { return importError_; }
 
     // The API key and shared secret of the user's own Last.fm API account (last.fm/api/account/create). Keys are
     // letters and digits; anything else is cut. Saving a different key logs out.
@@ -82,7 +104,21 @@ public:
     // Throws away what is waiting without sending it.
     Q_INVOKABLE void clearQueue();
 
+    // ---- Milestone 8b
+    // Whose history to read when nobody is logged in (a Last.fm user name; spaces trimmed). Forgets nothing already read.
+    Q_INVOKABLE void setImportUser(const QString& name);
+    // Reads the whole history, newest first, 200 a page. An interrupted import carries on where it stopped; `again` reads
+    // everything once more (nothing stored is doubled or lost). Not while one is running.
+    Q_INVOKABLE void importHistory(bool again = false);
+    Q_INVOKABLE void cancelImport();
+    // Asks for scrobbles newer than the newest one read (also runs by itself every 30 minutes once the import is complete).
+    Q_INVOKABLE void pullNow();
+    // Throws away every play read from Last.fm and the import's progress. Plays the app logged itself stay.
+    Q_INVOKABLE void forgetImported();
+
 public slots:
+    // LibraryController::revisionChanged: the library changed, so plays kept as "not in your library" are matched again soon.
+    void libraryChanged();
     // Player::trackAudible: a library track became the audible one -> "now playing".
     void trackStarted(qlonglong trackId);
     // Player::playFinished (D63): queue it if it counts as a scrobble (shouldScrobble), and send.
@@ -94,8 +130,13 @@ signals:
     void busyChanged();
     void errorTextChanged();
     void lastScrobbleChanged();
+    void importChanged();
+    // The import stored or moved plays: the stats must be read again (main.cpp: LibraryController::lastfmHistoryChanged).
+    void historyImported();
 
 private:
+    enum class ImportMode { None, Full, Pull };
+
     struct Reply {
         bool ok = false;  // HTTP 2xx and no "error" member
         int status = 0;
@@ -106,6 +147,8 @@ private:
     using Callback = std::function<void(const Reply&)>;
 
     void post(const core::lastfm::Params& params, Callback done);
+    void get(const QUrl& url, Callback done);
+    void watch(QNetworkReply* reply, Callback done);
     bool open();  // the database connection and queue; false (with errorText set) if unavailable
     void setError(const QString& text);
     void setBusy(bool busy);
@@ -113,6 +156,13 @@ private:
     void flush();
     void scheduleRetry();
     void authRejected(const QString& message);
+    // ---- history import (8b)
+    void startImport(ImportMode mode, bool again);
+    void requestImportPage();
+    void importPageArrived(const Reply& r);
+    void endImport(const QString& error);
+    void refreshImportSummary();
+    void rematchNow();
     QString apiKey() const;
     QString secret() const;
     QString sessionKey() const;
@@ -130,6 +180,25 @@ private:
     QString token_;     // login in progress
     QString error_;
     QString lastScrobble_;
+
+    std::unique_ptr<core::lastfm::HistoryImport> import_;
+    std::unique_ptr<core::lastfm::TrackMatcher> matcher_;
+    QTimer pullTimer_;     // every 30 minutes, once the whole history has been read
+    QTimer rematchTimer_;  // a little after the library changed
+    ImportMode importMode_ = ImportMode::None;
+    bool importCancelled_ = false;
+    bool importComplete_ = false;
+    bool libraryDirty_ = false;
+    core::lastfm::Window importWindow_;
+    std::int64_t importStartedAt_ = 0;
+    int importPage_ = 1;
+    int importPages_ = 1;
+    int importRead_ = 0;      // scrobbles read in this run
+    int importStored_ = 0;    // of those, new to the database
+    int importRetries_ = 0;   // consecutive "try later" answers for the current page
+    QString importText_;
+    QString importSummary_;
+    QString importError_;
 };
 
 }  // namespace mp::app

@@ -66,6 +66,10 @@ class LibraryController : public QObject {
     Q_PROPERTY(int playlistsRevision READ playlistsRevision NOTIFY playlistsChanged)
     // Milestone 6: bumps whenever a play is logged or taken out of the history.
     Q_PROPERTY(int historyRevision READ historyRevision NOTIFY historyChanged)
+    // Milestone 8b (D69): listening done outside this app, read back from Last.fm. `externalPlays` = how many such plays are
+    // stored (matched ones are ordinary plays); `includeExternal` = the stats page counts them (a setting, on by default).
+    Q_PROPERTY(bool includeExternal READ includeExternal WRITE setIncludeExternal NOTIFY externalChanged)
+    Q_PROPERTY(int externalPlays READ externalPlays NOTIFY externalChanged)
     // Milestone 7a: true while a MusicBrainz / Cover Art Archive request of the fix-metadata dialog is under way.
     Q_PROPERTY(bool metadataBusy READ metadataBusy NOTIFY metadataBusyChanged)
     // Milestone 7b: a Discogs personal token is stored (QSettings, never in the database or the cache).
@@ -97,6 +101,9 @@ public:
     int likesRevision() const { return likesRevision_; }
     int playlistsRevision() const { return playlistsRevision_; }
     int historyRevision() const { return historyRevision_; }
+    bool includeExternal() const { return includeExternal_; }
+    int externalPlays() const { return externalPlays_; }
+    void setIncludeExternal(bool on);
     bool metadataBusy() const { return metadataBusy_ > 0; }
     bool discogsTokenSet() const { return !discogsToken().isEmpty(); }
     bool collectionsBusy() const { return collectionsRunning_; }
@@ -215,19 +222,21 @@ public:
     // ---- Milestone 6 (library_controller_history.cpp): play history and stats (SPEC §2, D63, D64).
     // Writes one play (Player.playFinished, connected in main.cpp). Bumps historyRevision.
     Q_INVOKABLE void logPlay(qlonglong trackId, qlonglong startedAt, qlonglong playedMs, bool completed);
-    // Takes one play out of the history. Bumps historyRevision.
+    // Takes one play out of the history (an external play by its id from recentPlays). Bumps historyRevision.
     Q_INVOKABLE bool removePlay(qlonglong playId);
     // The history, newest first, `limit` rows after the row (beforeStartedAt, beforePlayId); 0, 0 = from the newest.
     // Rows: {playId, trackId, startedAt, playedMs, completed, title, artist, album, albumId, artHash, durationMs, workId,
-    // missing}. Missing files stay in the history (D28).
+    // missing, external, imageUrl}. Missing files stay in the history (D28). An external row (M8b, only while includeExternal)
+    // has trackId 0 and albumId 0, the cover is `imageUrl` (a Last.fm picture, may be empty), the play is not playable.
     Q_INVOKABLE QVariantList recentPlays(int limit, qlonglong beforeStartedAt, qlonglong beforePlayId);
     // Everything the stats part of the page shows, for `period` "week" (the last 7 days, today included), "month" (30),
     // "year" (365) or "all". Days start at local midnight. Result: {period, from, to, days, firstPlayAt, totals {listeningMs,
-    // plays, completed, artists, newArtists, days}, previous {listeningMs, plays} (the period of the same length just
+    // plays, completed, artists, newArtists, days, externalPlays, externalMs}, previous {listeningMs, plays} (the period of the same length just
     // before; absent for "all"), streak {days, first, last ("YYYY-MM-DD")}, hours [24 × listening ms], artists [{id, name,
-    // plays, listeningMs}], albums [{id, title, artist, artHash, plays, listeningMs}], tracks [maps as albumTracks() with
-    // periodPlays, periodMs], works [{id, title, catalog, composer, listens, plays, listeningMs}], genres [{name, untagged,
-    // plays, listeningMs, share (0..1 of the period's listening time)}], timeline [{label, ms, today}] (listening time per
+    // plays, listeningMs, external}], albums [{id, title, artist, artHash, plays, listeningMs, external, imageUrl}], tracks
+    // [maps as albumTracks() with periodPlays, periodMs; an external one (M8b) is {id: 0, external: true, title, artist, album,
+    // imageUrl, periodPlays, periodMs}], works [{id, title, catalog, composer, listens, plays, listeningMs}], genres [{name, untagged,
+    // plays, listeningMs, share (0..1 of the period's listening time in the library: genres leave out external listening)}], timeline [{label, ms, today}] (listening time per
     // day for week / month, per 7 days for year, per month for all time), timelineUnit ("day" / "week" / "month")}.
     Q_INVOKABLE QVariantMap stats(const QString& period);
     // The same period narrowed to plays that started between two local hours, both inclusive (20, 20 = 8-9 PM; 18, 23 =
@@ -330,7 +339,12 @@ public:
     // Sets the composer of the album's tracks that have none (a correction, D18). Result as saveAlbumEdits().
     Q_INVOKABLE QVariantMap applyComposer(qlonglong albumId, const QString& name);
 
+public slots:
+    // The Last.fm import stored or moved plays (LastfmController::historyImported): reload counts and bump historyRevision.
+    void lastfmHistoryChanged();
+
 signals:
+    void externalChanged();
     void metadataBusyChanged();
     void discogsChanged();
     void collectionsChanged();
@@ -424,6 +438,8 @@ private:
     int likesRevision_ = 0;
     int playlistsRevision_ = 0;
     int historyRevision_ = 0;
+    bool includeExternal_ = true;
+    int externalPlays_ = 0;
     QHash<qint64, qint64> likes_;  // likeKey(kind, id) -> liked_at; the whole table, it stays small
     std::unique_ptr<core::library::SearchIndex> searchIndex_;
     int searchIndexRevision_ = -1;  // `revision_` the index was built at

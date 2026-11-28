@@ -3,16 +3,39 @@
 #include <algorithm>
 #include <unordered_map>
 
+#include <set>
+
+#include "core/lastfm/history_import.hpp"
 #include "core/text.hpp"
 
 namespace mp::core::library {
 
 namespace {
 
+using lastfm::artistKey;
+using lastfm::matchKey;
+using lastfm::kUnknownDurationS;
+
+// What a period query sees of the external plays (M8b), under the same names as `plays` so {P} fits both.
+// An external play with no known length counts as 3.5 minutes.
+const std::string kExternal =
+    "(SELECT id, played_at AS started_at, COALESCE(duration_s, " + std::to_string(kUnknownDurationS) +
+    ") * 1000 AS played_ms, artist, artist_key, title, title_key, album, album_key, image_url FROM external_plays)";
+// Plays and external plays together, for the queries that only look at when and for how long.
+const std::string kEvents =
+    "(SELECT started_at, played_ms, completed FROM plays UNION ALL SELECT played_at, COALESCE(duration_s, " +
+    std::to_string(kUnknownDurationS) + ") * 1000, 1 FROM external_plays)";
+
+// Candidates fetched per side when two lists are merged by name: every artist, however many.
+constexpr int kMergeLimit = 100000;
+constexpr char kKeySep = '\x1f';
+
 // Plays in the period joined to their (effective) track. {P} is the period condition (see prepareFor).
 constexpr const char* kInPeriod = " FROM plays p JOIN v_tracks t ON t.id = p.track_id WHERE {P} ";
 
 }  // namespace
+
+std::string History::events() const { return includeExternal_ ? kEvents : std::string("plays"); }
 
 Statement History::prepareFor(const Period& p, std::string sql) {
     // ?1 / ?2 = the period; with an hour range also ?8 (day modifier), ?9, ?10 (first and last hour, inclusive).
@@ -41,8 +64,9 @@ std::int64_t History::log(const playback::FinishedPlay& play) {
 }
 
 bool History::remove(std::int64_t playId) {
-    Statement s = db_.prepare("DELETE FROM plays WHERE id = ?1");
-    s.bind(1, playId);
+    const bool external = playId >= kExternalPlayIdBase;
+    Statement s = db_.prepare(external ? "DELETE FROM external_plays WHERE id = ?1" : "DELETE FROM plays WHERE id = ?1");
+    s.bind(1, external ? playId - kExternalPlayIdBase : playId);
     s.run();
     return db_.changes() > 0;
 }
@@ -53,15 +77,23 @@ std::vector<HistoryRow> History::recent(int limit, std::optional<std::pair<std::
         return out;
     }
     std::string sql =
-        "SELECT p.id, p.track_id, p.started_at, p.played_ms, p.completed, t.title, t.artist, COALESCE(al.title, t.album), "
-        "COALESCE(t.album_id, 0), COALESCE(o.image_hash, al.art_hash, ''), t.duration_ms, COALESCE(t.work_id, 0), "
-        "t.missing_since IS NOT NULL "
+        "SELECT * FROM (SELECT p.id AS id, p.track_id AS track_id, p.started_at AS started_at, p.played_ms AS played_ms, "
+        "p.completed AS completed, t.title AS title, t.artist AS artist, COALESCE(al.title, t.album) AS album, "
+        "COALESCE(t.album_id, 0) AS album_id, COALESCE(o.image_hash, al.art_hash, '') AS art, t.duration_ms AS duration_ms, "
+        "COALESCE(t.work_id, 0) AS work_id, t.missing_since IS NOT NULL AS missing, 0 AS external, '' AS image_url "
         "FROM plays p JOIN v_tracks t ON t.id = p.track_id LEFT JOIN albums al ON al.id = t.album_id "
         "LEFT JOIN image_overrides o ON o.kind = 'album' AND o.ref_id = t.album_id ";
-    if (before) {
-        sql += "WHERE (p.started_at, p.id) < (?2, ?3) ";
+    if (includeExternal_) {
+        sql += "UNION ALL SELECT e.id + " + std::to_string(kExternalPlayIdBase) +
+               ", 0, e.played_at, COALESCE(e.duration_s, " + std::to_string(kUnknownDurationS) +
+               ") * 1000, 1, e.title, e.artist, e.album, 0, '', COALESCE(e.duration_s, " + std::to_string(kUnknownDurationS) +
+               ") * 1000, 0, 0, 1, e.image_url FROM external_plays e ";
     }
-    sql += "ORDER BY p.started_at DESC, p.id DESC LIMIT ?1";
+    sql += ") ";
+    if (before) {
+        sql += "WHERE (started_at, id) < (?2, ?3) ";
+    }
+    sql += "ORDER BY started_at DESC, id DESC LIMIT ?1";
     Statement s = db_.prepare(sql);
     s.bind(1, limit);
     if (before) {
@@ -82,14 +114,22 @@ std::vector<HistoryRow> History::recent(int limit, std::optional<std::pair<std::
         r.durationMs = s.getInt(10);
         r.workId = s.getInt(11);
         r.missing = s.getInt(12) != 0;
+        r.external = s.getInt(13) != 0;
+        r.imageUrl = s.getText(14);
         out.push_back(std::move(r));
     }
     return out;
 }
 
-std::int64_t History::playCount() { return db_.scalarInt("SELECT COUNT(*) FROM plays"); }
+std::int64_t History::playCount() {
+    return db_.scalarInt("SELECT COUNT(*) FROM plays") + (includeExternal_ ? db_.scalarInt("SELECT COUNT(*) FROM external_plays") : 0);
+}
 
-std::int64_t History::firstPlayAt() { return db_.scalarInt("SELECT COALESCE(MIN(started_at), 0) FROM plays"); }
+std::int64_t History::firstPlayAt() {
+    const std::int64_t own = db_.scalarInt("SELECT COALESCE(MIN(started_at), 0) FROM plays");
+    const std::int64_t other = includeExternal_ ? db_.scalarInt("SELECT COALESCE(MIN(played_at), 0) FROM external_plays") : 0;
+    return own == 0 ? other : (other == 0 ? own : std::min(own, other));
+}
 
 HistoryTotals History::totals(const Period& p) {
     HistoryTotals out;
@@ -106,6 +146,38 @@ HistoryTotals History::totals(const Period& p) {
             out.days = s.getInt(4);
         }
     }
+    if (includeExternal_) {
+        // Listening outside the app: its plays and time, and the days and artists it adds.
+        {
+            Statement s = prepareFor(p, "SELECT COUNT(*), COALESCE(SUM(p.played_ms), 0) FROM " + kExternal + " p WHERE {P}");
+            if (s.step()) {
+                out.externalPlays = s.getInt(0);
+                out.externalMs = s.getInt(1);
+            }
+        }
+        out.plays += out.externalPlays;
+        out.completed += out.externalPlays;
+        out.listeningMs += out.externalMs;
+        if (out.externalPlays > 0) {
+            Statement days = prepareFor(p, "SELECT COUNT(DISTINCT date(p.started_at, 'unixepoch', ?3)) FROM " + kEvents + " p WHERE {P}");
+            days.bind(3, dayModifier_);
+            if (days.step()) {
+                out.days = days.getInt(0);
+            }
+            // Artists heard: the library's and the outside ones, one when they are the same name.
+            std::set<std::string> heard;
+            Statement own = prepareFor(p,
+                "SELECT DISTINCT a.name FROM plays p JOIN v_tracks t ON t.id = p.track_id JOIN artists a ON a.id = t.artist_id WHERE {P}");
+            while (own.step()) {
+                heard.insert(artistKey(own.getText(0)));
+            }
+            Statement ext = prepareFor(p, "SELECT DISTINCT p.artist_key FROM " + kExternal + " p WHERE {P}");
+            while (ext.step()) {
+                heard.insert(ext.getText(0));
+            }
+            out.artists = static_cast<std::int64_t>(heard.size());
+        }
+    }
     if (!p.hasHours()) {
         // Artists whose first play ever falls in the period.
         Statement s = prepareFor(p,
@@ -113,6 +185,28 @@ HistoryTotals History::totals(const Period& p) {
             "WHERE t.artist_id IS NOT NULL GROUP BY t.artist_id) WHERE first >= ?1 AND first < ?2");
         if (s.step()) {
             out.newArtists = s.getInt(0);
+        }
+        if (includeExternal_ && out.externalPlays > 0) {
+            // First ever, over both: by name, the earliest play of either kind.
+            std::unordered_map<std::string, std::int64_t> first;
+            auto note = [&](const std::string& key, std::int64_t at) {
+                const auto it = first.find(key);
+                if (it == first.end() || at < it->second) {
+                    first[key] = at;
+                }
+            };
+            Statement own = db_.prepare(
+                "SELECT a.name, MIN(p.started_at) FROM plays p JOIN v_tracks t ON t.id = p.track_id JOIN artists a ON a.id = t.artist_id "
+                "GROUP BY a.id");
+            while (own.step()) {
+                note(artistKey(own.getText(0)), own.getInt(1));
+            }
+            Statement ext = db_.prepare("SELECT artist_key, MIN(played_at) FROM external_plays GROUP BY artist_key");
+            while (ext.step()) {
+                note(ext.getText(0), ext.getInt(1));
+            }
+            out.newArtists = static_cast<std::int64_t>(
+                std::count_if(first.begin(), first.end(), [&](const auto& kv) { return kv.second >= p.from && kv.second < p.to; }));
         }
     }
     return out;
@@ -122,7 +216,7 @@ Streak History::longestStreak(const Period& p) {
     // One row per day with a play. julianday() of a date is n.5, so the cast gives consecutive whole numbers.
     Statement s = prepareFor(p, 
         "SELECT d, CAST(julianday(d) AS INTEGER) FROM (SELECT DISTINCT date(p.started_at, 'unixepoch', ?3) AS d"
-        " FROM plays p WHERE {P}) ORDER BY d");
+        " FROM " + events() + " p WHERE {P}) ORDER BY d");
     s.bind(3, dayModifier_);
     Streak best;
     Streak run;
@@ -146,7 +240,7 @@ Streak History::longestStreak(const Period& p) {
 
 std::vector<DayListening> History::listeningByDay(const Period& p) {
     std::vector<DayListening> out;
-    Statement s = prepareFor(p, "SELECT date(p.started_at, 'unixepoch', ?3), SUM(p.played_ms) FROM plays p WHERE {P} GROUP BY 1 ORDER BY 1");
+    Statement s = prepareFor(p, "SELECT date(p.started_at, 'unixepoch', ?3), SUM(p.played_ms) FROM " + events() + " p WHERE {P} GROUP BY 1 ORDER BY 1");
     s.bind(3, dayModifier_);
     while (s.step()) {
         out.push_back({s.getText(0), s.getInt(1)});
@@ -157,7 +251,7 @@ std::vector<DayListening> History::listeningByDay(const Period& p) {
 std::array<std::int64_t, 24> History::listeningByHour(const Period& p) {
     std::array<std::int64_t, 24> out{};
     Statement s = prepareFor(p, 
-        "SELECT CAST(strftime('%H', p.started_at, 'unixepoch', ?3) AS INTEGER), SUM(p.played_ms) FROM plays p "
+        "SELECT CAST(strftime('%H', p.started_at, 'unixepoch', ?3) AS INTEGER), SUM(p.played_ms) FROM " + events() + " p "
         "WHERE {P} GROUP BY 1");
     s.bind(3, dayModifier_);
     while (s.step()) {
@@ -175,9 +269,38 @@ std::vector<RankedArtist> History::topArtists(const Period& p, int limit) {
         "SELECT a.id, a.name, COUNT(*) AS n, SUM(p.played_ms) AS ms FROM plays p JOIN v_tracks t ON t.id = p.track_id "
         "JOIN artists a ON a.id = t.artist_id WHERE {P} "
         "GROUP BY a.id ORDER BY n DESC, ms DESC, a.sort_name LIMIT ?3");
-    s.bind(3, limit);
+    s.bind(3, includeExternal_ ? kMergeLimit : limit);
     while (s.step()) {
-        out.push_back({s.getInt(0), s.getText(1), s.getInt(2), s.getInt(3)});
+        out.push_back({s.getInt(0), s.getText(1), s.getInt(2), s.getInt(3), false});
+    }
+    if (!includeExternal_) {
+        return out;
+    }
+    // Artists you only hear elsewhere, grouped by name; one you also own is the same artist, with both counts.
+    std::unordered_map<std::string, std::size_t> byKey;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        byKey.emplace(artistKey(out[i].name), i);
+    }
+    Statement ext = prepareFor(p,
+        "SELECT p.artist_key, MAX(p.artist), COUNT(*), SUM(p.played_ms) FROM " + kExternal + " p WHERE {P} GROUP BY p.artist_key");
+    while (ext.step()) {
+        const std::string key = ext.getText(0);
+        const auto it = byKey.find(key);
+        if (it != byKey.end()) {
+            out[it->second].plays += ext.getInt(2);
+            out[it->second].listeningMs += ext.getInt(3);
+        } else {
+            byKey.emplace(key, out.size());
+            out.push_back({0, ext.getText(1), ext.getInt(2), ext.getInt(3), true});
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const RankedArtist& a, const RankedArtist& b) {
+        if (a.plays != b.plays) return a.plays > b.plays;
+        if (a.listeningMs != b.listeningMs) return a.listeningMs > b.listeningMs;
+        return sortName(a.name) < sortName(b.name);
+    });
+    if (limit >= 0 && out.size() > static_cast<std::size_t>(limit)) {
+        out.resize(static_cast<std::size_t>(limit));
     }
     return out;
 }
@@ -189,9 +312,39 @@ std::vector<RankedAlbum> History::topAlbums(const Period& p, int limit) {
         "FROM plays p JOIN v_tracks t ON t.id = p.track_id JOIN albums al ON al.id = t.album_id "
         "LEFT JOIN image_overrides o ON o.kind = 'album' AND o.ref_id = al.id "
         "WHERE {P} GROUP BY al.id ORDER BY n DESC, ms DESC, al.sort_key LIMIT ?3");
-    s.bind(3, limit);
+    s.bind(3, includeExternal_ ? kMergeLimit : limit);
     while (s.step()) {
-        out.push_back({s.getInt(0), s.getText(1), s.getText(2), s.getText(3), s.getInt(4), s.getInt(5)});
+        out.push_back({s.getInt(0), s.getText(1), s.getText(2), s.getText(3), s.getInt(4), s.getInt(5), false, {}});
+    }
+    if (!includeExternal_) {
+        return out;
+    }
+    // Albums heard elsewhere (the scrobble names an album): the same album when its artist and title match one you own.
+    std::unordered_map<std::string, std::size_t> byKey;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        byKey.emplace(artistKey(out[i].artist) + kKeySep + matchKey(out[i].title), i);
+    }
+    Statement ext = prepareFor(p,
+        "SELECT p.artist_key, p.album_key, MAX(p.album), MAX(p.artist), COUNT(*), SUM(p.played_ms), MAX(p.image_url) FROM " + kExternal +
+        " p WHERE {P} AND p.album_key <> '' GROUP BY p.artist_key, p.album_key");
+    while (ext.step()) {
+        const std::string key = ext.getText(0) + kKeySep + ext.getText(1);
+        const auto it = byKey.find(key);
+        if (it != byKey.end()) {
+            out[it->second].plays += ext.getInt(4);
+            out[it->second].listeningMs += ext.getInt(5);
+        } else {
+            byKey.emplace(key, out.size());
+            out.push_back({0, ext.getText(2), ext.getText(3), {}, ext.getInt(4), ext.getInt(5), true, ext.getText(6)});
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const RankedAlbum& a, const RankedAlbum& b) {
+        if (a.plays != b.plays) return a.plays > b.plays;
+        if (a.listeningMs != b.listeningMs) return a.listeningMs > b.listeningMs;
+        return matchKey(a.title) < matchKey(b.title);
+    });
+    if (limit >= 0 && out.size() > static_cast<std::size_t>(limit)) {
+        out.resize(static_cast<std::size_t>(limit));
     }
     return out;
 }
@@ -199,10 +352,44 @@ std::vector<RankedAlbum> History::topAlbums(const Period& p, int limit) {
 std::vector<RankedTrack> History::topTracks(const Period& p, int limit) {
     std::vector<RankedTrack> out;
     Statement s = prepareFor(p,
-        "SELECT p.track_id, COUNT(*) AS n, SUM(p.played_ms) AS ms FROM plays p WHERE {P} "
+        "SELECT p.track_id, COUNT(*) AS n, SUM(p.played_ms) AS ms, MAX(p.started_at) FROM plays p WHERE {P} "
         "GROUP BY p.track_id ORDER BY n DESC, ms DESC, MAX(p.started_at) DESC LIMIT " + std::to_string(limit));
     while (s.step()) {
-        out.push_back({s.getInt(0), s.getInt(1), s.getInt(2)});
+        RankedTrack t;
+        t.id = s.getInt(0);
+        t.plays = s.getInt(1);
+        t.listeningMs = s.getInt(2);
+        t.lastAt = s.getInt(3);
+        out.push_back(std::move(t));
+    }
+    if (!includeExternal_) {
+        return out;
+    }
+    // Songs heard elsewhere are different songs from the library's (a match would have been stored as a play), so the
+    // best `limit` of each side hold the best `limit` of both.
+    Statement ext = prepareFor(p,
+        "SELECT MAX(p.title), MAX(p.artist), MAX(p.album), MAX(p.image_url), COUNT(*) AS n, SUM(p.played_ms) AS ms, MAX(p.started_at) "
+        "FROM " + kExternal + " p WHERE {P} GROUP BY p.artist_key, p.title_key ORDER BY n DESC, ms DESC, MAX(p.started_at) DESC LIMIT " +
+        std::to_string(limit));
+    while (ext.step()) {
+        RankedTrack t;
+        t.external = true;
+        t.title = ext.getText(0);
+        t.artist = ext.getText(1);
+        t.album = ext.getText(2);
+        t.imageUrl = ext.getText(3);
+        t.plays = ext.getInt(4);
+        t.listeningMs = ext.getInt(5);
+        t.lastAt = ext.getInt(6);
+        out.push_back(std::move(t));
+    }
+    std::stable_sort(out.begin(), out.end(), [](const RankedTrack& a, const RankedTrack& b) {
+        if (a.plays != b.plays) return a.plays > b.plays;
+        if (a.listeningMs != b.listeningMs) return a.listeningMs > b.listeningMs;
+        return a.lastAt > b.lastAt;
+    });
+    if (limit >= 0 && out.size() > static_cast<std::size_t>(limit)) {
+        out.resize(static_cast<std::size_t>(limit));
     }
     return out;
 }

@@ -12,6 +12,9 @@ import "Format.js" as Format
 //   EVERY DAY (listening per day / week / month) · YOUR DAY IN MUSIC (24-hour clock: click an hour or drag around it;
 //   what you played then beside it) · GENRES (one bar + legend)
 // Below, the history: every play, newest first, by day, 100 at a time. The period applies to the stats only.
+// Listening outside this app (M8b, D69): scrobbles read back from Last.fm that match nothing in the library count here
+// too (one switch under the sentence, `Library.includeExternal`). Such rows ({external: true}) show Last.fm's cover and
+// "Not in your library", cannot be played, and open the artist / album / song on Last.fm when clicked.
 Item {
     id: page
     signal albumClicked(var album)
@@ -202,6 +205,21 @@ Item {
         return out;
     }
 
+    // Artists, albums and songs you only hear elsewhere have no page here: they open on Last.fm.
+    function lastfmUrl(parts) { return "https://www.last.fm/music/" + parts.map(encodeURIComponent).join("/"); }
+    function openArtist(a) {
+        if (a.external) Qt.openUrlExternally(lastfmUrl([a.name]));
+        else page.artistClicked(a.name);
+    }
+    function openAlbum(a) {
+        if (a.external) { if (a.title) Qt.openUrlExternally(lastfmUrl([a.artist, a.title])); }
+        else page.albumClicked({ id: a.id });
+    }
+    function openSong(t) { Qt.openUrlExternally(lastfmUrl([t.artist, "_", t.title])); }
+    // The playable ones among ranked tracks, and where `t` is among them (-1 for a song from elsewhere).
+    function playable(list) { return (list || []).filter(t => !t.external); }
+    function playableIndex(list, t) { return t.external ? -1 : playable(list).findIndex(x => x.id === t.id); }
+
     function playTrack(trackId) {
         const t = Library.tracksByIds([trackId]);
         if (t.length > 0) Player.playTracks(t, 0, "History");
@@ -285,8 +303,36 @@ Item {
                     color: Theme.textTertiary
                     lineHeight: 1.4
                     font { family: Theme.fontUi; pixelSize: 20 }
-                    onLinkActivated: page.artistClicked(page.stats.artists[0].name)
+                    onLinkActivated: page.openArtist(page.stats.artists[0])
                     MouseArea { anchors.fill: parent; acceptedButtons: Qt.NoButton; cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor }
+                }
+                // Listening outside this app: shown once any was read from Last.fm.
+                Row {
+                    visible: Library.externalPlays > 0
+                    spacing: 10
+                    Rectangle {
+                        id: extSwitch
+                        width: 34; height: 20; radius: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: Library.includeExternal ? Theme.accent : Theme.surfaceCard
+                        border { width: 1; color: Library.includeExternal ? Theme.accent : Theme.borderButton }
+                        Rectangle {
+                            width: 14; height: 14; radius: 7; y: 3
+                            x: Library.includeExternal ? parent.width - width - 3 : 3
+                            color: Library.includeExternal ? Theme.textOnAccent : Theme.textSecondary
+                            Behavior on x { NumberAnimation { duration: 120 } }
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Include listening outside this app · " + page.number(Library.externalPlays) + (Library.externalPlays === 1 ? " play" : " plays") + " from Last.fm"
+                        color: Theme.textTertiary
+                        font { family: Theme.fontUi; pixelSize: Theme.sizeMeta + 1 }
+                    }
+                    MouseArea {
+                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                        onClicked: Library.includeExternal = !Library.includeExternal
+                    }
                 }
                 Flow {
                     width: parent.width
@@ -328,9 +374,12 @@ Item {
                             title: modelData.title
                             subtitle: modelData.artist || modelData.albumArtist || ""
                             artHash: modelData.albumArtHash || ""
+                            external: !!modelData.external
+                            imageUrl: modelData.imageUrl || ""
                             count: page.number(modelData.periodPlays)
-                            current: modelData.id === page.currentTrackId
-                            onPlay: Player.playTracks(page.stats.tracks, index, "Top tracks")
+                            current: !modelData.external && modelData.id === page.currentTrackId
+                            onPlay: { const i = page.playableIndex(page.stats.tracks, modelData); if (i >= 0) Player.playTracks(page.playable(page.stats.tracks), i, "Top tracks"); }
+                            onOpenExternal: page.openSong(modelData)
                         }
                     }
                 }
@@ -367,13 +416,14 @@ Item {
                                 font.family: Theme.fontDisplay
                                 font.weight: Font.Bold
                                 text: page.leadArtist.name || ""
-                                onClicked: page.artistClicked(text)
+                                onClicked: page.openArtist(page.leadArtist)
                             }
                             Text {
                                 width: parent.width; elide: Text.ElideRight
                                 readonly property var a: page.leadArtist
                                 text: Format.plural(a.plays || 0, "play") + " · " + page.listening(a.listeningMs)
                                       + ((page.totals.listeningMs || 0) > 0 ? " · " + page.percent((a.listeningMs || 0) / page.totals.listeningMs) + " of your listening" : "")
+                                      + (a.external ? " · Not in your library" : "")
                                 color: Theme.textTertiary
                                 font { family: Theme.fontUi; pixelSize: Theme.sizeMeta + 1; features: ({ "tnum": 1 }) }
                             }
@@ -390,8 +440,9 @@ Item {
                             width: head.half
                             rank: index + 2
                             name: modelData.name
+                            subtitle: modelData.external ? "Not in your library" : ""
                             value: page.number(modelData.plays)
-                            onClicked: page.artistClicked(modelData.name)
+                            onClicked: page.openArtist(modelData)
                         }
                     }
                 }
@@ -424,16 +475,17 @@ Item {
                                     anchors.fill: parent
                                     radius: 6
                                     backdrop: Theme.bg
-                                    visible: albumCell.modelData.artHash.length > 0
-                                    source: albumCell.modelData.artHash.length > 0 ? "image://art/" + albumCell.modelData.artHash + "/256" : ""
+                                    readonly property string url: albumCell.modelData.external ? (albumCell.modelData.imageUrl || "") : ""
+                                    visible: albumCell.modelData.artHash.length > 0 || url.length > 0
+                                    source: url.length > 0 ? url : (albumCell.modelData.artHash.length > 0 ? "image://art/" + albumCell.modelData.artHash + "/256" : "")
                                     sourceSize: Qt.size(256, 256)
                                 }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    onClicked: (m) => m.button === Qt.RightButton
+                                    onClicked: (m) => m.button === Qt.RightButton && !albumCell.modelData.external
                                                ? TrackActions.albumMenu(albumCell.modelData.id, albumCell.modelData.title)
-                                               : page.albumClicked({ id: albumCell.modelData.id })
+                                               : page.openAlbum(albumCell.modelData)
                                 }
                             }
                             Row {
@@ -449,7 +501,7 @@ Item {
                                     maxWidth: parent.width - albumRank.width - 6
                                     size: Theme.sizeMeta + 1
                                     text: albumCell.modelData.title
-                                    onClicked: page.albumClicked({ id: albumCell.modelData.id })
+                                    onClicked: page.openAlbum(albumCell.modelData)
                                 }
                             }
                             Text {
@@ -458,6 +510,15 @@ Item {
                                 text: albumCell.modelData.artist + " · " + page.number(albumCell.modelData.plays)
                                 color: Theme.textTertiary
                                 font { family: Theme.fontUi; pixelSize: Theme.sizeMeta; features: ({ "tnum": 1 }) }
+                            }
+                            Text {
+                                visible: !!albumCell.modelData.external
+                                width: parent.width; elide: Text.ElideRight
+                                topPadding: -6
+                                text: "Not in your library"
+                                color: Theme.textTertiary
+                                opacity: 0.8
+                                font { family: Theme.fontUi; pixelSize: Theme.sizeMeta - 1 }
                             }
                         }
                     }
@@ -600,9 +661,12 @@ Item {
                                 title: modelData.title
                                 subtitle: modelData.artist || modelData.albumArtist || ""
                                 artHash: modelData.albumArtHash || ""
+                                external: !!modelData.external
+                                imageUrl: modelData.imageUrl || ""
                                 count: page.number(modelData.periodPlays)
-                                current: modelData.id === page.currentTrackId
-                                onPlay: Player.playTracks(dayDetail.d.tracks, index, page.rangeName(page.shownFrom, page.shownTo))
+                                current: !modelData.external && modelData.id === page.currentTrackId
+                                onPlay: { const i = page.playableIndex(dayDetail.d.tracks, modelData); if (i >= 0) Player.playTracks(page.playable(dayDetail.d.tracks), i, page.rangeName(page.shownFrom, page.shownTo)); }
+                                onOpenExternal: page.openSong(modelData)
                             }
                         }
                     }
@@ -724,13 +788,16 @@ Item {
                     album: item.album
                     artHash: item.artHash
                     missing: item.missing
-                    status: item.missing ? "File missing"
+                    external: !!item.external
+                    imageUrl: item.imageUrl || ""
+                    status: item.external ? "Not in your library"
+                          : item.missing ? "File missing"
                           : item.completed ? Format.time(item.durationMs)
                           : "Played " + Format.time(item.playedMs)
                     current: false
                     onPlay: page.playTrack(item.trackId)
-                    onAlbumClicked: page.albumClicked({ id: item.albumId })
-                    onArtistClicked: (name) => page.artistClicked(name)
+                    onAlbumClicked: page.openAlbum(item.external ? { external: true, artist: item.artist, title: item.album } : { id: item.albumId })
+                    onArtistClicked: (name) => page.openArtist(item.external ? { external: true, name: name } : { name: name })
                     onRemoveRequested: {
                         if (Library.removePlay(item.playId)) TrackActions.toast("Removed from history: " + item.title);
                     }
@@ -1043,7 +1110,10 @@ Item {
         property string artHash
         property string count
         property bool current: false
+        property bool external: false   // heard elsewhere (M8b): a Last.fm cover, not playable, opens on Last.fm
+        property string imageUrl
         signal play()
+        signal openExternal()
         height: 56
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.divider }
         Rectangle { anchors.fill: parent; radius: Theme.radiusInput; color: tr.current ? Theme.accentTint : "transparent" }
@@ -1052,8 +1122,11 @@ Item {
             id: trMouse
             anchors.fill: parent; hoverEnabled: true
             acceptedButtons: Qt.LeftButton | Qt.RightButton
-            onDoubleClicked: tr.play()
-            onClicked: (m) => { if (m.button === Qt.RightButton) TrackActions.trackMenu(tr.trackId, tr.title); }
+            onDoubleClicked: if (!tr.external) tr.play()
+            onClicked: (m) => {
+                if (tr.external) { if (m.button === Qt.LeftButton) tr.openExternal(); }
+                else if (m.button === Qt.RightButton) TrackActions.trackMenu(tr.trackId, tr.title);
+            }
         }
         Text {
             visible: tr.rank > 0
@@ -1068,15 +1141,15 @@ Item {
             Rectangle { anchors.fill: parent; radius: 4; color: Theme.avatarBg }
             Image {
                 anchors.fill: parent
-                visible: tr.artHash.length > 0
-                source: tr.artHash.length > 0 ? "image://art/" + tr.artHash + "/256" : ""
+                visible: tr.artHash.length > 0 || (tr.external && tr.imageUrl.length > 0)
+                source: tr.external ? tr.imageUrl : (tr.artHash.length > 0 ? "image://art/" + tr.artHash + "/256" : "")
                 sourceSize: Qt.size(80, 80)
                 asynchronous: true
                 fillMode: Image.PreserveAspectCrop
             }
             Rectangle {
                 anchors.fill: parent; radius: 4; color: "#99000000"
-                visible: coverMouse.containsMouse || tr.current
+                visible: !tr.external && (coverMouse.containsMouse || tr.current)
                 PlayingBars { anchors.centerIn: parent; visible: tr.current && !coverMouse.containsMouse; running: Player.playing; size: 16 }
                 Icon {
                     anchors.centerIn: parent
@@ -1085,7 +1158,7 @@ Item {
                     size: 16; filled: true; color: Theme.textPrimary
                 }
             }
-            MouseArea { id: coverMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: tr.current ? Player.playPause() : tr.play() }
+            MouseArea { id: coverMouse; anchors.fill: parent; enabled: !tr.external; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: tr.current ? Player.playPause() : tr.play() }
         }
         Column {
             x: trCover.x + 52; width: parent.width - x - 76
@@ -1099,7 +1172,7 @@ Item {
             }
             Text {
                 width: parent.width; elide: Text.ElideRight
-                text: tr.subtitle
+                text: tr.external ? (tr.subtitle.length > 0 ? tr.subtitle + " · " : "") + "Not in your library" : tr.subtitle
                 color: Theme.textSecondary
                 font { family: Theme.fontUi; pixelSize: Theme.sizeBody - 1 }
             }
@@ -1126,6 +1199,9 @@ Item {
         property bool missing: false
         property bool current: false
         property bool removable: true
+        property bool external: false   // heard elsewhere (M8b): a Last.fm cover, not playable
+        property string imageUrl
+        readonly property bool playable: !missing && !external
         signal play()
         signal albumClicked()
         signal artistClicked(string name)
@@ -1139,8 +1215,8 @@ Item {
             id: hrMouse
             anchors.fill: parent; hoverEnabled: true
             acceptedButtons: Qt.LeftButton | Qt.RightButton
-            onDoubleClicked: if (!hr.missing) hr.play()
-            onClicked: (m) => { if (m.button === Qt.RightButton && !hr.missing) TrackActions.trackMenu(hr.trackId, hr.title); }
+            onDoubleClicked: if (hr.playable) hr.play()
+            onClicked: (m) => { if (m.button === Qt.RightButton && hr.playable) TrackActions.trackMenu(hr.trackId, hr.title); }
         }
         Text {
             x: 8; width: 64; anchors.verticalCenter: parent.verticalCenter
@@ -1155,13 +1231,13 @@ Item {
                 anchors.fill: parent
                 radius: 4
                 backdrop: hr.current ? Qt.tint(Theme.bg, Theme.accentTint) : (hrMouse.containsMouse || hrCoverMouse.containsMouse ? Theme.rowHover : Theme.bg)
-                visible: hr.artHash.length > 0
-                source: hr.artHash.length > 0 ? "image://art/" + hr.artHash + "/256" : ""
+                visible: hr.artHash.length > 0 || (hr.external && hr.imageUrl.length > 0)
+                source: hr.external ? hr.imageUrl : (hr.artHash.length > 0 ? "image://art/" + hr.artHash + "/256" : "")
                 sourceSize: Qt.size(80, 80)
             }
             Rectangle {
                 anchors.fill: parent; radius: 4; color: "#99000000"
-                visible: !hr.missing && (hrCoverMouse.containsMouse || hr.current)
+                visible: hr.playable && (hrCoverMouse.containsMouse || hr.current)
                 PlayingBars { anchors.centerIn: parent; visible: hr.current && !hrCoverMouse.containsMouse; running: Player.playing; size: 16 }
                 Icon {
                     anchors.centerIn: parent
@@ -1170,7 +1246,7 @@ Item {
                     size: 16; filled: true; color: Theme.textPrimary
                 }
             }
-            MouseArea { id: hrCoverMouse; anchors.fill: parent; enabled: !hr.missing; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hr.play() }
+            MouseArea { id: hrCoverMouse; anchors.fill: parent; enabled: hr.playable; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hr.play() }
         }
         Column {
             x: 132; width: hr.flexible * 0.55
@@ -1206,7 +1282,7 @@ Item {
             anchors { right: statusText.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
             visible: hrMouse.containsMouse || moreMouse.containsMouse || removeMouse.containsMouse
             Item {
-                visible: !hr.missing
+                visible: hr.playable
                 width: 32; height: 32
                 Rectangle { anchors.fill: parent; radius: 16; color: moreMouse.containsMouse ? Theme.surfaceCard : "transparent" }
                 Icon { anchors.centerIn: parent; name: "more"; size: 16; strokeWidth: 3; color: moreMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary }
