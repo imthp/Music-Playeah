@@ -28,6 +28,9 @@ QString seconds(std::int64_t ms) { return QLocale().toString(static_cast<double>
 }  // namespace
 
 LibraryController::LibraryController(QObject* parent) : QObject(parent) {
+    // One stats thread, kept for the whole run: its connection (statsHistory) lives as long as the thread.
+    statsPool_.setMaxThreadCount(1);
+    statsPool_.setExpiryTimeout(-1);
     // %LOCALAPPDATA% on Windows (SPEC §6); never a hard-coded path (D22).
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     const QString file = QDir(dir).filePath(QStringLiteral("library.db"));

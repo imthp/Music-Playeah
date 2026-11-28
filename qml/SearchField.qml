@@ -1,7 +1,8 @@
 import QtQuick
 import MusicPlayeah
 
-// 36 px search field with a "Ctrl K" hint. Focused: the border turns accent.
+// 36 px search field with a "Ctrl K" hint. Focused: the border turns accent. With text in it, the hint gives way to a
+// clear button (×), which empties the field and keeps the cursor in it.
 Item {
     id: field
     property alias text: input.text
@@ -12,6 +13,7 @@ Item {
     function focusEnd() { input.forceActiveFocus(); input.cursorPosition = input.length; }
     // Give the keyboard back to the window (Space, arrows go to the player again). The text stays.
     function release() { input.focus = false; }
+    function clear() { input.text = ""; input.forceActiveFocus(); }
 
     implicitWidth: 280
     implicitHeight: Theme.hitTarget
@@ -37,7 +39,7 @@ Item {
         }
         TextInput {
             id: input
-            anchors { left: glass.right; leftMargin: 8; right: kbd.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+            anchors { left: glass.right; leftMargin: 8; right: input.text.length > 0 ? clearButton.left : kbd.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
             color: Theme.textPrimary
             selectionColor: Theme.accent
             selectedTextColor: Theme.textOnAccent
@@ -48,10 +50,20 @@ Item {
         }
         Text {
             id: kbd
+            visible: input.text.length === 0
             anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
             text: "Ctrl K"
             color: Theme.textTertiary
             font { family: Theme.fontUi; pixelSize: Theme.sizeCaps }
+        }
+        Item {
+            id: clearButton
+            visible: input.text.length > 0
+            anchors { right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
+            width: 28; height: 28
+            Rectangle { anchors.fill: parent; radius: 14; color: clearMouse.containsMouse ? Theme.surfaceCard : "transparent" }
+            Icon { anchors.centerIn: parent; name: "close"; size: 12; color: clearMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary }
+            MouseArea { id: clearMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: field.clear() }
         }
     }
 }

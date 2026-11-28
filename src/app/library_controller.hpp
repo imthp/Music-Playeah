@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QThreadPool>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -30,6 +31,14 @@
 #include "online_client.hpp"
 
 namespace mp::app {
+
+// The stats page's data on its way from the stats thread to QML (library_controller_history.cpp).
+namespace stats_detail {
+struct ChosenPeriod;
+struct StatsData;
+struct HourData;
+struct BarsData;
+}  // namespace stats_detail
 
 // Milestone 3a test controller, exposed to QML as the singleton `Library`.
 // Bridges the Qt-free core::library::Library (database, watched folders, counts) and Scanner
@@ -232,10 +241,10 @@ public:
     // Everything the stats part of the page shows, for `period` "week" (the last 7 days, today included), "month" (30),
     // "year" (365) or "all". Days start at local midnight. Result: {period, from, to, days, firstPlayAt, totals {listeningMs,
     // plays, completed, artists, newArtists, days, externalPlays, externalMs}, previous {listeningMs, plays} (the period of the same length just
-    // before; absent for "all"), streak {days, first, last ("YYYY-MM-DD")}, hours [24 × listening ms], artists [{id, name,
+    // before; absent for "all"), streak {days, first, last ("YYYY-MM-DD")}, hours [24 × listening ms], weekdays [7 × listening ms, Monday first], artists [{id, name,
     // plays, listeningMs, external}], albums [{id, title, artist, artHash, plays, listeningMs, external, imageUrl}], tracks
     // [maps as albumTracks() with periodPlays, periodMs; an external one (M8b) is {id: 0, external: true, title, artist, album,
-    // imageUrl, periodPlays, periodMs}], works [{id, title, catalog, composer, listens, plays, listeningMs}], genres [{name, untagged,
+    // imageUrl, periodPlays, periodMs}], works [{id, title, catalog, composer, listens, plays, listeningMs, albumId, artHash (the recording heard most)}], genres [{name, untagged,
     // plays, listeningMs, share (0..1 of the period's listening time in the library: genres leave out external listening)}], timeline [{label, ms, today}] (listening time per
     // day for week / month, per 7 days for year, per month for all time), timelineUnit ("day" / "week" / "month")}.
     Q_INVOKABLE QVariantMap stats(const QString& period);
@@ -243,6 +252,20 @@ public:
     // evening): {hourFrom, hourTo, totals {listeningMs, plays, artists, days}, share (of the whole period's listening
     // time), artists (5), tracks (5, maps as in stats()), genres (4)}. Empty map for an invalid range. (D67)
     Q_INVOKABLE QVariantMap hourStats(const QString& period, int hourFrom, int hourTo);
+    // The same two, without holding up the UI: the queries run on a stats thread with its own connection, and the result
+    // comes back by statsReady / hourStatsReady with the number returned here (only the newest request matters; an
+    // empty map = failed, keep what is shown). Results are kept until the history, the library or the day changes, so
+    // switching back to a period is instant.
+    Q_INVOKABLE int requestStats(const QString& period);
+    Q_INVOKABLE int requestHourStats(const QString& period, int hourFrom, int hourTo);
+    // A range picked on the page's month bars: [from, to) in Unix seconds (cut at the end of today), compared with
+    // [previousFrom, from) (<= 0: the same length just before). The result is as stats() with period "range", no timeline.
+    Q_INVOKABLE int requestRangeStats(qlonglong from, qlonglong to, qlonglong previousFrom);
+    Q_INVOKABLE int requestRangeHourStats(qlonglong from, qlonglong to, int hourFrom, int hourTo);
+    // The page's bars: listening across [from, to) (from 0 = since the first play; cut at the end of today) per `unit`
+    // "hour" (the 24 hours of the day `from` is in), "day", "week" or "month", by statsReady: {bars [{label, short, from,
+    // to, ms, today}], unit, firstPlayAt}.
+    Q_INVOKABLE int requestBars(qlonglong from, qlonglong to, const QString& unit);
 
     // ---- Milestone 7a (library_controller_metadata.cpp): metadata fixes (SPEC §7, D18, D71). Corrections are stored
     // in the database, never in the files; every call that changes something bumps `revision`, so pages reload.
@@ -355,6 +378,8 @@ signals:
     void coversFound(qlonglong albumId, const QVariantList& covers, const QString& error);
     void coverChanged(qlonglong albumId, bool ok, const QString& message);
     void historyChanged();
+    void statsReady(int request, const QVariantMap& result);
+    void hourStatsReady(int request, const QVariantMap& result);
     void playlistsChanged();
     void foldersChanged();
     void scanningChanged();
@@ -389,6 +414,14 @@ private:
     void setError(const QString& text);
     // M6: ranked track ids -> playable track maps with periodPlays / periodMs, at most `limit`.
     QVariantList rankedTrackRows(const std::vector<core::library::RankedTrack>& ranked, int limit);
+    QVariantMap statsMap(const stats_detail::StatsData& d, const stats_detail::ChosenPeriod& c, const QString& period);
+    QVariantMap hourMap(const stats_detail::HourData& d, int hourFrom, int hourTo);
+    // What a cached stats result depends on: history, library, the "outside this app" switch and today's date.
+    QString statsStamp() const;
+    bool cachedStats(const QString& key, QVariantMap& out);
+    int startStats(const stats_detail::ChosenPeriod& c, const QString& key, const QString& period);
+    int startHourStats(const stats_detail::ChosenPeriod& c, const QString& key, int hourFrom, int hourTo);
+    void rememberStats(const QString& key, const QString& stamp, const QVariantMap& result);
     // M7a
     bool metadataAllowed();  // false (and errorText set) while a scan runs
     void dataChanged();      // after a correction: counts, revision, likes
@@ -467,6 +500,13 @@ private:
     int collectionsGeneration_ = 0;   // cancel: answers of an older run are dropped
     QString collectionsText_;
     QHash<QString, QString> collectionTitles_;  // MusicBrainz work id -> English title, for this session
+
+    // Stats off the UI thread: requests are numbered; results cached per period (and hour range) for one stamp.
+    int statsRequest_ = 0;
+    QString statsCacheStamp_;
+    QHash<QString, QVariantMap> statsCache_;
+    // Last member, so it is destroyed first: its destructor waits for a running query, which reads library_'s file.
+    QThreadPool statsPool_;
 };
 
 }  // namespace mp::app

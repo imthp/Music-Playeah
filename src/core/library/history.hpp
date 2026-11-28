@@ -129,6 +129,9 @@ struct RankedWork {
     std::int64_t listens = 0;
     std::int64_t plays = 0;  // movements played
     std::int64_t listeningMs = 0;
+    // The recording heard most in the period (most plays, then the longer listening): its album and cover ("" = none).
+    std::int64_t albumId = 0;
+    std::string artHash;
 };
 
 struct RankedGenre {
@@ -168,6 +171,8 @@ public:
     std::vector<DayListening> listeningByDay(const Period& p);
     // Listening time by hour of the day the play started (0 = midnight to 1 AM).
     std::array<std::int64_t, 24> listeningByHour(const Period& p);
+    // Listening time by day of the week the play started: 0 = Monday ... 6 = Sunday.
+    std::array<std::int64_t, 7> listeningByWeekday(const Period& p);
 
     std::vector<RankedArtist> topArtists(const Period& p, int limit);
     std::vector<RankedAlbum> topAlbums(const Period& p, int limit);
