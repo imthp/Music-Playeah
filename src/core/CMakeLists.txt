@@ -87,6 +87,12 @@ add_library(mp_core STATIC
   audio/output.hpp
   audio/engine.cpp
   audio/engine.hpp
+  audio/waveform.cpp
+  audio/waveform.hpp
+  appearance/color.cpp
+  appearance/color.hpp
+  discord/discord_ipc.cpp
+  discord/discord_ipc.hpp
   text.cpp
   text.hpp
   util/bounded_queue.hpp
@@ -107,6 +113,8 @@ add_library(mp_core STATIC
   lastfm/scrobble_queue.hpp
   library/art.cpp
   library/art.hpp
+  library/album_links.cpp
+  library/album_links.hpp
   library/artist_info.cpp
   library/artist_info.hpp
   library/artist_split.cpp

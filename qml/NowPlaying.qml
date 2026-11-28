@@ -4,7 +4,7 @@ import MusicPlayeah
 import "WorkTitles.js" as WorkTitles
 
 // Now Playing (M4-NowPlaying), over the whole window: blurred cover backdrop under a dark scrim, big cover,
-// title + artist + album · year + format, progress bar (waveform comes in M10), big controls, signal path, up next.
+// title + artist + album · year + format, progress bar (or waveform, M10), big controls, signal path, up next.
 // Close: the chevron top-left or Esc. The queue button toggles the queue panel (Main.qml), which slides in on the right
 // below the top bar; the body moves left to make room and back when it closes.
 Rectangle {
@@ -292,15 +292,28 @@ Rectangle {
                     width: parent.width
                     spacing: 8
                     Item {
-                        width: parent.width; height: 14
+                        id: bigBar
+                        // M10: waveform bars (D100) when chosen in Settings and ready for this track, else the plain bar.
+                        readonly property bool wave: Appearance.progressStyle === "waveform" && Waveforms.ready
+                        width: parent.width; height: wave ? 44 : 14
                         Rectangle {
                             id: bigTrack
+                            visible: !bigBar.wave
                             anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
                             height: 6; radius: 3
                             color: "#2EFFFFFF"
                             Rectangle { width: parent.width * bigSeek.shown; height: parent.height; radius: 3; color: Theme.accent }
                         }
+                        WaveformBars {
+                            visible: bigBar.wave
+                            anchors.fill: parent
+                            levels: bigBar.wave ? Waveforms.levels : []
+                            progress: bigSeek.shown
+                            barWidth: 3
+                            restColor: "#2EFFFFFF"
+                        }
                         Rectangle {
+                            visible: !bigBar.wave || bigSeek.pressed
                             width: 14; height: 14; radius: 7; color: Theme.knob
                             anchors.verticalCenter: parent.verticalCenter
                             x: parent.width * bigSeek.shown - 7

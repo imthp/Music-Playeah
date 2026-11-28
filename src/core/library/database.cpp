@@ -50,6 +50,16 @@ Statement& Statement::bind(int index, std::string_view text) {
     return *this;
 }
 
+Statement& Statement::bindBlob(int index, const std::vector<std::uint8_t>& bytes) {
+    // A zero-length blob must still be a blob, not NULL: sqlite3_bind_blob with a null pointer binds NULL.
+    static const std::uint8_t empty = 0;
+    if (sqlite3_bind_blob(stmt_, index, bytes.empty() ? &empty : bytes.data(), static_cast<int>(bytes.size()),
+                          SQLITE_TRANSIENT) != SQLITE_OK) {
+        db_->fail("bind");
+    }
+    return *this;
+}
+
 Statement& Statement::bind(int index, std::nullptr_t) {
     if (sqlite3_bind_null(stmt_, index) != SQLITE_OK) {
         db_->fail("bind");
@@ -93,6 +103,15 @@ std::string Statement::getText(int column) const {
         return {};
     }
     return std::string(reinterpret_cast<const char*>(text), static_cast<std::size_t>(sqlite3_column_bytes(stmt_, column)));
+}
+
+std::vector<std::uint8_t> Statement::getBlob(int column) const {
+    const auto* data = static_cast<const std::uint8_t*>(sqlite3_column_blob(stmt_, column));
+    const int size = sqlite3_column_bytes(stmt_, column);
+    if (data == nullptr || size <= 0) {
+        return {};
+    }
+    return std::vector<std::uint8_t>(data, data + size);
 }
 
 bool Statement::isNull(int column) const { return sqlite3_column_type(stmt_, column) == SQLITE_NULL; }

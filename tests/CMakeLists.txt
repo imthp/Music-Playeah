@@ -36,6 +36,9 @@ add_executable(core_tests
   test_discovery.cpp
   test_artist_info.cpp
   test_suggest.cpp
+  test_color.cpp
+  test_waveform.cpp
+  test_discord_ipc.cpp
 )
 # mp_taglib: the library tests write tags into generated WAV files with TagLib itself.
 target_link_libraries(core_tests PRIVATE mp_core mp_options mp_taglib Catch2::Catch2WithMain)

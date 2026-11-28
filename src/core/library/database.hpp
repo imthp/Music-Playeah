@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 #include <type_traits>
 
 struct sqlite3;
@@ -41,6 +42,8 @@ public:
     Statement& bind(int index, const char* text) { return bind(index, std::string_view(text)); }
     Statement& bind(int index, std::nullptr_t);         // binds NULL
     Statement& bind(int index, const std::optional<double>& value);
+    // BLOB (M10: waveforms). Copied.
+    Statement& bindBlob(int index, const std::vector<std::uint8_t>& bytes);
 
     // Next row. True if there is one, false when done. Throws on error.
     bool step();
@@ -51,6 +54,7 @@ public:
     std::int64_t getInt(int column) const;
     double getDouble(int column) const;
     std::string getText(int column) const;  // "" for NULL
+    std::vector<std::uint8_t> getBlob(int column) const;  // empty for NULL
     bool isNull(int column) const;
 
 private:

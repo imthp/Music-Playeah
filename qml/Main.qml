@@ -5,7 +5,7 @@ import MusicPlayeah
 
 // Application shell (milestone 4): sidebar | page, player bar below.
 // Pages built so far: Albums, Album, Artist, Composer, Work, Liked, Search, Playlist (M5), History & Stats (M6); M7b adds the
-// metadata dialogs (works by hand, composer suggestions, artist photos). The queue is a panel on the right (QueuePanel). Settings shows the milestone 3a library page (watched folders, scanning) until M10.
+// metadata dialogs (works by hand, composer suggestions, artist photos). The queue is a panel on the right (QueuePanel). Settings has three tabs since M10 (Appearance, System, Library & services).
 // Pages not built yet show a placeholder. Keys: Space play/pause · M mute · Left/Right seek 5 s · Ctrl+Left/Right previous/next · Ctrl+K search.
 Window {
     id: root
@@ -16,6 +16,14 @@ Window {
     visible: true
     title: Player.title.length > 0 ? Player.title + " · " + AppInfo.name : AppInfo.name
     color: Theme.bg
+
+    // M10 (D102): with "Keep playing in the tray" on, closing hides the window; the tray icon brings it back or quits.
+    onClosing: (close) => {
+        if (System.hideOnClose) {
+            close.accepted = false;
+            root.hide();
+        }
+    }
 
     property string page: "albums"
     property bool nowPlayingOpen: false
@@ -297,8 +305,8 @@ Window {
                     onComposerClicked: (name) => root.openPerson("composer", name)
                     onWorkClicked: (workId) => root.openWork(workId)
                 }
-                LibraryTest {
-                    anchors { fill: parent; margins: 24 }
+                SettingsPage {
+                    anchors.fill: parent
                     visible: root.page === "settings"
                     onReviewComposersRequested: composerDialog.openAll()
                 }

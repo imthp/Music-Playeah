@@ -1,23 +1,33 @@
 #include <QFontDatabase>
-#include <QGuiApplication>
+#include <QApplication>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QDir>
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QVariantMap>
 #include <QDebug>
 
+#include "appearance_controller.hpp"
 #include "art_provider.hpp"
 #include "core/text.hpp"
+#include "platform/media_session.hpp"
 #include "platform/window_style.hpp"
 #include "lastfm_controller.hpp"
 #include "library_controller.hpp"
 #include "player.hpp"
+#include "system_controller.hpp"
+#include "waveform_controller.hpp"
 
 int main(int argc, char* argv[]) {
-    QGuiApplication app(argc, argv);
-    QGuiApplication::setApplicationName("Music-Playeah");
-    QGuiApplication::setOrganizationName("Music-Playeah");
+    // M10 (D101): the fixed identity Windows shows for the media session; must come before any window exists.
+    mp::app::platform::setAppIdentity();
+    // QApplication (not QGuiApplication) since M10: the tray icon and its menu are Qt Widgets (D102).
+    QApplication app(argc, argv);
+    QApplication::setApplicationName("Music-Playeah");
+    QApplication::setOrganizationName("Music-Playeah");
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
 
     // Bundled Inter (OFL). Registered before QML loads so Theme.fontFamily resolves.
     for (const char* file : {"Inter-Regular", "Inter-Medium", "Inter-SemiBold", "Inter-Bold"}) {
@@ -45,7 +55,8 @@ int main(int argc, char* argv[]) {
     if (engine.rootObjects().isEmpty()) {
         return -1;
     }
-    if (auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst())) {
+    auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+    if (window) {
         mp::app::platform::applyDarkTitleBar(window);
     }
 
@@ -99,6 +110,35 @@ int main(int argc, char* argv[]) {
         if (library && lastfm) {
             QObject::connect(library, &mp::app::LibraryController::trackLiked, lastfm, &mp::app::LastfmController::trackLikeChanged);
             QObject::connect(lastfm, &mp::app::LastfmController::lovedImported, library, &mp::app::LibraryController::reloadLikesFromDisk);
+        }
+    }
+
+    // System and appearance (milestone 10): media keys / Windows overlay, tray, Discord (System); the accent from the cover
+    // and the waveform of the playing track follow the player.
+    {
+        const auto dbFile = mp::core::pathFromUtf8(
+            QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("library.db")).toUtf8().toStdString());
+        auto* player = engine.singletonInstance<mp::app::Player*>("MusicPlayeah", "Player");
+        auto* system = engine.singletonInstance<mp::app::SystemController*>("MusicPlayeah", "System");
+        auto* appearance = engine.singletonInstance<mp::app::AppearanceController*>("MusicPlayeah", "Appearance");
+        auto* waveforms = engine.singletonInstance<mp::app::WaveformController*>("MusicPlayeah", "Waveforms");
+        if (system && player && window) {
+            system->attach(window, player, dbFile);
+        }
+        if (waveforms && appearance) {
+            waveforms->setDatabase(dbFile);
+            auto enable = [waveforms, appearance] { waveforms->setEnabled(appearance->progressStyle() == QLatin1String("waveform")); };
+            enable();
+            QObject::connect(appearance, &mp::app::AppearanceController::progressStyleChanged, waveforms, enable);
+        }
+        if (player && (appearance || waveforms)) {
+            auto follow = [player, appearance, waveforms] {
+                const QVariantMap cur = player->current();
+                if (appearance) appearance->setCoverHash(cur.value(QStringLiteral("albumArtHash")).toString());
+                if (waveforms) waveforms->setTrack(cur.value(QStringLiteral("id")).toLongLong(), cur.value(QStringLiteral("path")).toString());
+            };
+            follow();
+            QObject::connect(player, &mp::app::Player::currentChanged, player, follow);
         }
     }
 

@@ -185,6 +185,9 @@ Rectangle {
                 anchors { left: pos.right; leftMargin: 10; right: dur.left; rightMargin: 10; verticalCenter: parent.verticalCenter }
                 height: parent.height
                 trackHeight: bar.px(4)
+                // Settings → Appearance → Progress bar: the waveform once it is ready, the plain line until then (M10).
+                levels: Appearance.progressStyle === "waveform" ? Waveforms.levels : []
+                waveHeight: bar.px(22)
                 value: Player.durationMs > 0 ? Player.positionMs / Player.durationMs : 0
                 onReleased: (v) => Player.seek(Math.round(v * Player.durationMs))
             }

@@ -35,8 +35,9 @@ QtObject {
     readonly property color rowHover: "#16161A"
     readonly property color success: "#6FCF97"
 
-    // Accent: placeholder default, becomes a user setting in milestone 10. Never hard-code it in components.
-    property color accent: "#E9A25F"
+    // Accent: a user setting since milestone 10 (Settings → Appearance: presets, custom, or from the album art; D14, D99).
+    // Appearance.accent is already made readable on the dark UI. Never hard-code it in components.
+    readonly property color accent: Appearance.accent
     readonly property color accentTint: Qt.rgba(accent.r, accent.g, accent.b, 0.14)   // playing row, active nav item
     readonly property color textOnAccent: "#121212"
     readonly property color accentText: textOnAccent                                   // old name, used by the test pages
@@ -46,9 +47,9 @@ QtObject {
     readonly property int radiusInput: 8
     readonly property int radiusCard: 12
 
-    // Type: two font roles (D45), both Inter by default
-    property string fontDisplay: "Inter"
-    property string fontUi: "Inter"
+    // Type: two font roles (D45), both Inter by default; Settings → Appearance picks any installed family (M10).
+    readonly property string fontDisplay: Appearance.fontDisplay
+    readonly property string fontUi: Appearance.fontUi
     readonly property string fontFamily: fontUi                                        // old name, used by the test pages
     readonly property int sizeAlbumTitle: 44
     readonly property int sizeTitle: 28

@@ -1,4 +1,4 @@
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick Network)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick Network Widgets)
 qt_standard_project_setup(REQUIRES 6.5)
 
 qt_add_executable(music_playeah
@@ -25,15 +25,31 @@ qt_add_executable(music_playeah
   lastfm_controller.hpp
   library_controller.hpp
   library_util.hpp
+  appearance_controller.cpp
+  appearance_controller.hpp
+  waveform_controller.cpp
+  waveform_controller.hpp
+  system_controller.cpp
+  system_controller.hpp
+  discord_presence.cpp
+  discord_presence.hpp
 )
 
-# One implementation of platform/window_style.hpp per OS (D22). Windows API calls live only in platform/win/.
+# One implementation of each platform/*.hpp per OS (D22). Windows API calls live only in platform/win/.
 if(WIN32)
-  target_sources(music_playeah PRIVATE platform/win/window_style_win.cpp)
+  target_sources(music_playeah PRIVATE
+    platform/win/window_style_win.cpp
+    platform/win/media_session_win.cpp)
+  # Icon and version information of the exe (M10, D104).
+  set(MP_APP_ICO "${CMAKE_SOURCE_DIR}/assets/icons/app.ico")
+  configure_file(platform/win/app.rc.in ${CMAKE_CURRENT_BINARY_DIR}/app.rc @ONLY)
+  target_sources(music_playeah PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/app.rc)
 else()
-  target_sources(music_playeah PRIVATE platform/generic/window_style_generic.cpp)
+  target_sources(music_playeah PRIVATE
+    platform/generic/window_style_generic.cpp
+    platform/generic/media_session_generic.cpp)
 endif()
-target_sources(music_playeah PRIVATE platform/window_style.hpp)
+target_sources(music_playeah PRIVATE platform/window_style.hpp platform/media_session.hpp)
 target_include_directories(music_playeah PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Theme.qml is a singleton: this property must be set in the same directory
@@ -226,6 +242,18 @@ set_source_files_properties(${MP_QML_DIR}/ComposerDialog.qml PROPERTIES
 set_source_files_properties(${MP_QML_DIR}/WorkPickerDialog.qml PROPERTIES
   QT_RESOURCE_ALIAS WorkPickerDialog.qml
 )
+set_source_files_properties(${MP_QML_DIR}/ToggleRow.qml PROPERTIES
+  QT_RESOURCE_ALIAS ToggleRow.qml
+)
+set_source_files_properties(${MP_QML_DIR}/FontPickerDialog.qml PROPERTIES
+  QT_RESOURCE_ALIAS FontPickerDialog.qml
+)
+set_source_files_properties(${MP_QML_DIR}/WaveformBars.qml PROPERTIES
+  QT_RESOURCE_ALIAS WaveformBars.qml
+)
+set_source_files_properties(${MP_QML_DIR}/SettingsPage.qml PROPERTIES
+  QT_RESOURCE_ALIAS SettingsPage.qml
+)
 
 qt_add_qml_module(music_playeah
   URI MusicPlayeah
@@ -285,6 +313,14 @@ qt_add_qml_module(music_playeah
     ${MP_QML_DIR}/ActionMenu.qml
     ${MP_QML_DIR}/ComposerDialog.qml
     ${MP_QML_DIR}/WorkPickerDialog.qml
+    ${MP_QML_DIR}/SettingsPage.qml
+)
+
+qt_add_resources(music_playeah "icons"
+  PREFIX "/"
+  BASE ${CMAKE_SOURCE_DIR}/assets
+  FILES
+    ${CMAKE_SOURCE_DIR}/assets/icons/app.png
 )
 
 qt_add_resources(music_playeah "fonts"
@@ -300,11 +336,12 @@ qt_add_resources(music_playeah "fonts"
 target_link_libraries(music_playeah PRIVATE
   mp_core
   mp_options
-  Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Network
+  Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Network Qt6::Widgets
 )
 
 if(WIN32)
-  target_link_libraries(music_playeah PRIVATE dwmapi)
+  # dwmapi: dark title bar. windowsapp: C++/WinRT (media session, M10). shell32: AppUserModelID.
+  target_link_libraries(music_playeah PRIVATE dwmapi windowsapp shell32)
 
   # Copy Qt's DLLs and plugins next to the exe so it runs straight from the build folder.
   find_program(MP_WINDEPLOYQT windeployqt
