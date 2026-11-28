@@ -24,10 +24,10 @@ using core::library::SearchKind;
 
 namespace {
 
-// Albums a person appears on without leading them: a track of the album names them as artist or credits them.
-// ?1 is the artists row id.
+// Albums a person appears on without leading them: a track of the album names them as artist or credits them (a part of
+// a split artist tag, D79, is a credit with role 'artist'). ?1 is the artists row id.
 constexpr const char* kAppearsOn =
-    "COALESCE(a.album_artist_id, 0) <> ?1 AND a.id IN ("
+    "COALESCE(a.album_artist_id, 0) <> ?1 AND a.id NOT IN (SELECT album_id FROM album_artists WHERE artist_id = ?1) AND a.id IN ("
     "SELECT t.album_id FROM tracks t WHERE t.artist_id = ?1 AND t.missing_since IS NULL UNION "
     "SELECT t.album_id FROM credits c JOIN tracks t ON t.id = c.track_id WHERE c.artist_id = ?1 AND t.missing_since IS NULL)";
 
@@ -35,6 +35,13 @@ constexpr const char* kAppearsOn =
 // index (an OR across the two would scan every track). ?1 is the artists row id.
 constexpr const char* kArtistTracks =
     "t.id IN (SELECT id FROM tracks WHERE artist_id = ?1 UNION SELECT track_id FROM credits WHERE artist_id = ?1)";
+
+// Albums a person leads: album artist, or one of the people of a split album artist (D79). ?1 is the artists row id.
+constexpr const char* kLeads =
+    "(a.album_artist_id = ?1 OR a.id IN (SELECT album_id FROM album_artists WHERE artist_id = ?1))";
+// Tracks a person is the artist of, a split part included.
+constexpr const char* kArtistOf =
+    "(t.artist_id = ?1 OR t.id IN (SELECT track_id FROM credits WHERE artist_id = ?1 AND role = 'artist'))";
 
 // isLiked() runs for every heart on screen whenever any like changes: compare QStrings, no conversion.
 std::optional<LikeKind> likeKindOf(const QString& kind) {
@@ -209,7 +216,10 @@ QVariantMap LibraryController::likedCounts() {
         out.insert(QStringLiteral("artist"), static_cast<qlonglong>(db.scalarInt(
             "SELECT COUNT(*) FROM likes l JOIN artists ar ON ar.id = l.ref_id WHERE l.kind = 'artist' AND "
             "(EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = ar.id AND t.missing_since IS NULL) OR "
-            " EXISTS (SELECT 1 FROM albums a WHERE a.album_artist_id = ar.id AND " + existing + "))")));
+            " EXISTS (SELECT 1 FROM credits c JOIN tracks t ON t.id = c.track_id WHERE c.artist_id = ar.id AND c.role = 'artist' "
+            "         AND t.missing_since IS NULL) OR "
+            " EXISTS (SELECT 1 FROM albums a WHERE (a.album_artist_id = ar.id OR a.id IN "
+            "         (SELECT album_id FROM album_artists WHERE artist_id = ar.id)) AND " + existing + "))")));
         out.insert(QStringLiteral("work"), static_cast<qlonglong>(db.scalarInt(
             "SELECT COUNT(*) FROM likes l JOIN works w ON w.id = l.ref_id WHERE l.kind = 'work' AND "
             "EXISTS (SELECT 1 FROM tracks t WHERE t.work_id = w.id AND t.missing_since IS NULL)")));
@@ -249,9 +259,11 @@ QVariantList LibraryController::liked(const QString& kindName) {
                 QList<QVariantMap> rows;
                 auto s = db.prepare(
                     "SELECT ar.id, ar.name, "
-                    "(SELECT COUNT(*) FROM albums a WHERE a.album_artist_id = ar.id AND EXISTS "
+                    "(SELECT COUNT(*) FROM albums a WHERE (a.album_artist_id = ar.id OR a.id IN "
+                    "   (SELECT album_id FROM album_artists WHERE artist_id = ar.id)) AND EXISTS "
                     "   (SELECT 1 FROM tracks t WHERE t.album_id = a.id AND t.missing_since IS NULL)) AS led, "
-                    "(SELECT COUNT(*) FROM tracks t WHERE t.artist_id = ar.id AND t.missing_since IS NULL) AS tracks "
+                    "(SELECT COUNT(*) FROM tracks t WHERE (t.artist_id = ar.id OR t.id IN "
+                    "   (SELECT track_id FROM credits WHERE artist_id = ar.id AND role = 'artist')) AND t.missing_since IS NULL) AS tracks "
                     "FROM artists ar WHERE ar.id IN (SELECT ref_id FROM likes WHERE kind = 'artist') AND (led > 0 OR tracks > 0)");
                 while (s.step()) {
                     rows << map({{"id", static_cast<qlonglong>(s.getInt(0))},
@@ -391,6 +403,7 @@ QVariantMap LibraryController::person(const QString& kind, const QString& name) 
             }
             return map({{"kind", kind},
                         {"id", static_cast<qlonglong>(c->id)},
+                        {"photoHash", photoHash(c->id)},
                         {"name", fromUtf8(c->name)},
                         {"works", c->works},
                         {"recordings", c->recordings},
@@ -405,10 +418,12 @@ QVariantMap LibraryController::person(const QString& kind, const QString& name) 
         return map({{"kind", kind},
                     {"id", static_cast<qlonglong>(*id)},
                     {"name", name},
-                    {"albums", count("SELECT COUNT(*) FROM albums a WHERE a.album_artist_id = ?1 AND " + hasTracks)},
+                    {"albums", count(std::string("SELECT COUNT(*) FROM albums a WHERE ") + kLeads + " AND " + hasTracks)},
                     {"appearances", count(std::string("SELECT COUNT(*) FROM albums a WHERE ") + kAppearsOn)},
-                    {"tracks", count("SELECT COUNT(*) FROM tracks t WHERE t.artist_id = ?1 AND t.missing_since IS NULL")},
-                    {"plays", count("SELECT COUNT(*) FROM plays p JOIN tracks t ON t.id = p.track_id WHERE t.artist_id = ?1")}});
+                    {"tracks", count(std::string("SELECT COUNT(*) FROM tracks t WHERE ") + kArtistOf + " AND t.missing_since IS NULL")},
+                    {"plays", count(std::string("SELECT COUNT(*) FROM plays p JOIN tracks t ON t.id = p.track_id WHERE ") + kArtistOf)},
+                    {"parts", personParts(name)},
+                    {"photoHash", photoHash(*id)}});
     } catch (const std::exception& e) {
         setError(QString::fromUtf8(e.what()));
     }
@@ -416,7 +431,7 @@ QVariantMap LibraryController::person(const QString& kind, const QString& name) 
 }
 
 QVariantList LibraryController::artistAlbums(qlonglong artistId, bool appearsOn) {
-    return albumRows(appearsOn ? QString::fromLatin1(kAppearsOn) : QStringLiteral("a.album_artist_id = ?1"), artistId);
+    return albumRows(QString::fromLatin1(appearsOn ? kAppearsOn : kLeads), artistId);
 }
 
 QVariantList LibraryController::artistTracks(qlonglong artistId, int limit) {

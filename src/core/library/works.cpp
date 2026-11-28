@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/library/likes.hpp"
+#include "core/library/work_edits.hpp"
 #include "core/library/work_identity.hpp"
 #include "core/library/work_parser.hpp"
 #include "core/library/work_tree.hpp"
@@ -271,9 +272,9 @@ WorkStats resolveWorks(Database& db) {
         touched.push_back(id);
     }
     storeFamilies(db, touched);
-    db.exec(
-        "DELETE FROM works WHERE NOT EXISTS (SELECT 1 FROM tracks WHERE work_id = works.id)");
-    pruneLikes(db);  // a deleted work's id can be reused by a new one (D48)
+    // Merges, splits and MusicBrainz collections (M7b) on top of what detection found; also removes the works nothing
+    // refers to anymore and their likes (a deleted work's id can be reused by a new one, D48).
+    applyWorkEdits(db);
     tx.commit();
     return stats;
 }

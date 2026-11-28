@@ -42,6 +42,7 @@ QString OnlineClient::describe(const QString& service, int status, const QString
     const QString name = serviceName(service);
     if (status == 503 || status == 429) return tr("%1 is busy right now (error %2). Try again in a minute.").arg(name).arg(status);
     if (status == 404) return tr("%1 has nothing for that.").arg(name);
+    if (status == 401 && service == QLatin1String("discogs")) return tr("Discogs did not accept the token. Check it in Settings.");
     if (status == 400) return tr("%1 did not understand the request.").arg(name);
     if (status >= 500) return tr("%1 had a problem (%2). Try again later.").arg(name).arg(status);
     if (status >= 400) return tr("%1 refused the request (%2).").arg(name).arg(status);
@@ -49,7 +50,7 @@ QString OnlineClient::describe(const QString& service, int status, const QString
     return tr("Could not reach %1.").arg(name);
 }
 
-void OnlineClient::getJson(const QString& service, const QUrl& url, qint64 ttlSeconds, Callback done) {
+void OnlineClient::getJson(const QString& service, const QUrl& url, qint64 ttlSeconds, Callback done, Headers headers) {
     if (cache_ != nullptr && ttlSeconds > 0) {
         const auto now = QDateTime::currentSecsSinceEpoch();
         try {
@@ -71,14 +72,16 @@ void OnlineClient::getJson(const QString& service, const QUrl& url, qint64 ttlSe
     job.ttl = ttlSeconds;
     job.json = true;
     job.done = std::move(done);
+    job.headers = std::move(headers);
     enqueue(service, std::move(job));
 }
 
-void OnlineClient::getBytes(const QString& service, const QUrl& url, Callback done) {
+void OnlineClient::getBytes(const QString& service, const QUrl& url, Callback done, Headers headers) {
     Job job;
     job.url = url;
     job.json = false;
     job.done = std::move(done);
+    job.headers = std::move(headers);
     enqueue(service, std::move(job));
 }
 
@@ -118,6 +121,9 @@ void OnlineClient::send(const QString& service, Job job) {
     request.setRawHeader("Accept", job.json ? "application/json" : "image/*");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setTransferTimeout(20000);
+    for (const auto& [name, value] : job.headers) {
+        request.setRawHeader(name, value);
+    }
 
     QNetworkReply* reply = nam_.get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply, service, job = std::move(job)]() mutable {

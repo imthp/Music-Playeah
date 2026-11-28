@@ -6,6 +6,7 @@
 #include <tuple>
 
 #include "core/text.hpp"
+#include "core/library/overrides.hpp"
 
 namespace mp::core::library {
 
@@ -63,7 +64,54 @@ bool sameApartFromCase(const std::string& a, const std::string& b) { return norm
 
 std::string number(int n) { return n > 0 ? std::to_string(n) : std::string(); }
 
+// The credits a release track brings: its own, else those of the whole release.
+const std::vector<ReleaseCredit>& creditsFor(const Release& release, const ReleaseTrack& t) {
+    return t.credits.empty() ? release.credits : t.credits;
+}
+
 }  // namespace
+
+std::string performerText(const std::vector<ReleaseCredit>& credits) {
+    // Soloists (an instrument or a voice named), then other performers, then ensembles, then the conductor:
+    // the order classical covers print them in.
+    std::vector<std::string> names;
+    auto add = [&](const std::string& name) {
+        const std::string n = trimText(name);
+        if (n.empty()) return;
+        const bool seen = std::any_of(names.begin(), names.end(), [&](const std::string& x) { return normalizeText(x) == normalizeText(n); });
+        if (!seen) names.push_back(n);
+    };
+    for (int pass = 0; pass < 4; ++pass) {
+        for (const ReleaseCredit& c : credits) {
+            const bool take = (pass == 0 && c.role == "performer" && !c.instrument.empty()) ||
+                              (pass == 1 && c.role == "performer" && c.instrument.empty()) ||
+                              (pass == 2 && c.role == "ensemble") || (pass == 3 && c.role == "conductor");
+            if (take) add(c.name);
+        }
+    }
+    std::string out;
+    for (const std::string& n : names) {
+        out += (out.empty() ? "" : "; ") + n;
+    }
+    return out;
+}
+
+std::string creditsSummary(const std::vector<ReleaseCredit>& credits, std::size_t maxNames) {
+    std::vector<std::string> parts;
+    std::size_t more = 0;
+    for (const ReleaseCredit& c : credits) {
+        std::string text = c.name;
+        if (!c.instrument.empty()) text += " (" + c.instrument + ")";
+        else if (c.role == "conductor") text += " (conductor)";
+        if (std::find(parts.begin(), parts.end(), text) != parts.end()) continue;
+        if (parts.size() < maxNames) parts.push_back(text);
+        else ++more;
+    }
+    std::string out;
+    for (const std::string& p : parts) out += (out.empty() ? "" : ", ") + p;
+    if (more > 0) out += ", +" + std::to_string(more) + " more";
+    return out;
+}
 
 double titleSimilarity(const std::string& a, const std::string& b) {
     const auto wa = words(a);
@@ -95,9 +143,12 @@ LibraryAlbum loadAlbum(Database& db, std::int64_t albumId) {
         album.year = static_cast<int>(s.getInt(2));
     }
     Statement s = db.prepare(
-        "SELECT id, title, artist, composer, disc_no, track_no, year, duration_ms FROM v_tracks "
+        "SELECT id, title, artist, composer, disc_no, track_no, year, duration_ms, COALESCE(work_id, 0) FROM v_tracks "
         "WHERE album_id = ?1 AND missing_since IS NULL ORDER BY disc_no, track_no, path");
     s.bind(1, albumId);
+    Statement credits = db.prepare(
+        "SELECT a.name, c.role, COALESCE(c.instrument, '') FROM credits c JOIN artists a ON a.id = c.artist_id "
+        "WHERE c.track_id = ?1 AND c.role <> 'artist' ORDER BY c.rowid");
     while (s.step()) {
         LibraryTrack t;
         t.id = s.getInt(0);
@@ -108,6 +159,13 @@ LibraryAlbum loadAlbum(Database& db, std::int64_t albumId) {
         t.number = static_cast<int>(s.getInt(5));
         t.year = static_cast<int>(s.getInt(6));
         t.durationMs = static_cast<int>(s.getInt(7));
+        t.workId = s.getInt(8);
+        credits.bind(1, t.id);
+        while (credits.step()) {
+            ReleaseCredit c{credits.getText(0), credits.getText(1), credits.getText(2)};
+            if (std::find(t.credits.begin(), t.credits.end(), c) == t.credits.end()) t.credits.push_back(std::move(c));
+        }
+        credits.reset();
         album.tracks.push_back(std::move(t));
     }
     return album;
@@ -230,11 +288,63 @@ Diff buildDiff(const LibraryAlbum& album, const Release& release, const Alignmen
     }
     auto isComposer = [&](const std::string& name) { return !trimText(name).empty() && composers.count(normalizeText(name)) > 0; };
 
+    // When the source names the composer as the artist, the performers it credits are what the artist should say
+    // (M7b). For the album: the release's own performers, else those every matched track shares.
+    std::vector<ReleaseCredit> shared;
+    {
+        bool first = true;
+        for (std::size_t i = 0; i < album.tracks.size() && i < alignment.releaseIndex.size(); ++i) {
+            const int j = alignment.releaseIndex[i];
+            if (j < 0) continue;
+            const auto& credits = creditsFor(release, release.tracks[static_cast<std::size_t>(j)]);
+            if (first) {
+                shared = credits;
+                first = false;
+            } else {
+                std::erase_if(shared, [&](const ReleaseCredit& c) {
+                    return std::none_of(credits.begin(), credits.end(), [&](const ReleaseCredit& d) { return normalizeText(d.name) == normalizeText(c.name); });
+                });
+            }
+        }
+    }
+    const std::string releasePerformers = performerText(release.credits.empty() ? shared : release.credits);
+
     add(DiffRow::Scope::Album, 0, "album", album.title, trimText(release.title));
     if (!isComposer(release.artist)) {
         add(DiffRow::Scope::Album, 0, "album_artist", album.albumArtist, trimText(release.artist));
+    } else if (!releasePerformers.empty() && !sameApartFromCase(releasePerformers, album.albumArtist)) {
+        add(DiffRow::Scope::Album, 0, "album_artist", album.albumArtist, releasePerformers);
+        diff.rows.back().selected = trimText(album.albumArtist).empty();
+        diff.rows.back().fromPerformers = true;
     }
     add(DiffRow::Scope::Album, 0, "year", number(album.year), number(release.year));
+
+    // Performers and instruments, one row for the whole album: what the source credits for the matched tracks.
+    {
+        std::vector<ReleaseCredit> proposed;
+        std::vector<ReleaseCredit> current;
+        for (std::size_t i = 0; i < album.tracks.size(); ++i) {
+            for (const ReleaseCredit& c : album.tracks[i].credits) {
+                if (std::find(current.begin(), current.end(), c) == current.end()) current.push_back(c);
+            }
+            const int j = i < alignment.releaseIndex.size() ? alignment.releaseIndex[i] : -1;
+            if (j < 0) continue;
+            for (const ReleaseCredit& c : creditsFor(release, release.tracks[static_cast<std::size_t>(j)])) {
+                if (std::find(proposed.begin(), proposed.end(), c) == proposed.end()) proposed.push_back(c);
+            }
+        }
+        const std::string now = creditsSummary(current);
+        const std::string then = creditsSummary(proposed);
+        if (!then.empty() && then != now) {
+            DiffRow row;
+            row.scope = DiffRow::Scope::Album;
+            row.field = "credits";
+            row.current = now;
+            row.proposed = then;
+            row.selected = current.empty();  // fills what is empty, like the other rows
+            diff.rows.push_back(std::move(row));
+        }
+    }
 
     std::vector<bool> releaseUsed(release.tracks.size(), false);
     for (std::size_t i = 0; i < album.tracks.size(); ++i) {
@@ -249,6 +359,14 @@ Diff buildDiff(const LibraryAlbum& album, const Release& release, const Alignmen
         add(DiffRow::Scope::Track, l.id, "title", l.title, trimText(r.title));
         if (!isComposer(r.artist)) {
             add(DiffRow::Scope::Track, l.id, "artist", l.artist, trimText(r.artist));
+        } else {
+            // The source credits the composer (MusicBrainz's classical style): propose its performers instead.
+            const std::string performers = performerText(creditsFor(release, r));
+            if (!performers.empty() && !sameApartFromCase(performers, l.artist)) {
+                add(DiffRow::Scope::Track, l.id, "artist", l.artist, performers);
+                diff.rows.back().selected = trimText(l.artist).empty();
+                diff.rows.back().fromPerformers = true;
+            }
         }
         add(DiffRow::Scope::Track, l.id, "composer", l.composer, trimText(r.composer));
         add(DiffRow::Scope::Track, l.id, "disc_no", number(l.disc), number(r.disc));
@@ -266,6 +384,9 @@ std::vector<OverrideChange> toChanges(const LibraryAlbum& album, const Diff& dif
             continue;
         }
         const DiffRow& row = diff.rows[static_cast<std::size_t>(index)];
+        if (!isOverridableField(row.field)) {
+            continue;  // "credits": see creditChanges()
+        }
         if (row.scope == DiffRow::Scope::Album) {
             for (const LibraryTrack& t : album.tracks) {
                 out.push_back({t.id, row.field, row.proposed});
@@ -274,6 +395,30 @@ std::vector<OverrideChange> toChanges(const LibraryAlbum& album, const Diff& dif
             out.push_back({row.trackId, row.field, row.proposed});
         }
     }
+    return out;
+}
+
+std::vector<TrackCredits> creditChanges(const LibraryAlbum& album, const Release& release, const Alignment& alignment) {
+    std::vector<TrackCredits> out;
+    for (std::size_t i = 0; i < album.tracks.size() && i < alignment.releaseIndex.size(); ++i) {
+        const int j = alignment.releaseIndex[i];
+        if (j < 0) continue;
+        const auto& credits = creditsFor(release, release.tracks[static_cast<std::size_t>(j)]);
+        if (!credits.empty()) out.push_back({album.tracks[i].id, credits});
+    }
+    return out;
+}
+
+std::vector<ArtistSplit> artistSplits(const Release& release) {
+    std::vector<ArtistSplit> out;
+    auto add = [&](const std::string& text, const std::vector<std::string>& names) {
+        if (names.size() < 2 || trimText(text).empty()) return;
+        const std::string key = normalizeText(text);
+        if (std::any_of(out.begin(), out.end(), [&](const ArtistSplit& s) { return normalizeText(s.text) == key; })) return;
+        out.push_back({trimText(text), names});
+    };
+    add(release.artist, release.artistNames);
+    for (const ReleaseTrack& t : release.tracks) add(t.artist, t.artistNames);
     return out;
 }
 

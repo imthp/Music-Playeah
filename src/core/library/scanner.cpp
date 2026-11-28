@@ -54,7 +54,7 @@ constexpr const char* kTagColumns[] = {"title",      "artist",         "album_ar
                                        "work_tag",   "movement_no",    "movement_total", "movement_name", "disc_no",
                                        "track_no",   "year",           "genre",         "duration_ms", "codec",
                                        "sample_rate", "bit_depth",     "channels",      "bitrate",     "rg_track_gain",
-                                       "rg_album_gain", "credits_raw"};
+                                       "rg_album_gain", "credits_raw", "artists_raw", "album_artists_raw"};
 
 std::string upsertSql() {
     // Parameters: ?1 path, ?2 mtime, ?3 size, then the tag columns, then match_key and added_at.
@@ -389,6 +389,8 @@ void Scanner::Impl::writerLoop(Database& db, BoundedQueue<WriterMsg>& results) {
                     upsert.bind(i++, t.rgTrackGain);
                     upsert.bind(i++, t.rgAlbumGain);
                     upsert.bind(i++, t.credits);
+                    upsert.bind(i++, t.artists);
+                    upsert.bind(i++, t.albumArtists);
                     upsert.bind(i++, matchKey(t));
                     upsert.bind(i++, unixSeconds());
                     upsert.run();

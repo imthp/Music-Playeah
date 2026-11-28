@@ -42,6 +42,7 @@ struct DiffRow {
     std::string current;       // what the app shows now
     std::string proposed;      // what the release says
     bool selected = false;     // preselected: fills an empty value, or differs only in case / spacing
+    bool fromPerformers = false;  // an artist built from the performers the source credits (it named the composer)
 };
 
 struct Diff {
@@ -56,8 +57,33 @@ struct Diff {
 // not proposed. Rows are in a stable order: album rows first, then tracks in album order.
 Diff buildDiff(const LibraryAlbum& album, const Release& release, const Alignment& alignment);
 
+// field "credits" (M7b): one album row, `current` / `proposed` are summaries ("Hilary Hahn (violin), ..."); applying it
+// writes creditChanges() instead of a correction.
+//
 // The corrections for the chosen rows (`selectedRows` are indexes into diff.rows). Album rows become one correction per
 // track of the album.
 std::vector<OverrideChange> toChanges(const LibraryAlbum& album, const Diff& diff, const std::vector<int>& selectedRows);
+
+// ---- performers (M7b) ----
+// "Hilary Hahn; Los Angeles Chamber Orchestra; Jeffrey Kahane": soloists, other performers, ensembles, conductor, each
+// once, "; " between them (a separator artist splitting always splits on). "" when there are no credits.
+std::string performerText(const std::vector<ReleaseCredit>& credits);
+// "Hilary Hahn (violin), Jeffrey Kahane (conductor), +2 more": for the diff view.
+std::string creditsSummary(const std::vector<ReleaseCredit>& credits, std::size_t maxNames = 6);
+
+struct TrackCredits {
+    std::int64_t trackId = 0;
+    std::vector<ReleaseCredit> credits;
+};
+// The credits of each matched library track: its release track's own, else the release's.
+std::vector<TrackCredits> creditChanges(const LibraryAlbum& album, const Release& release, const Alignment& alignment);
+
+// Artist texts the source credits as several people ("Lorn & Dolor" -> {"Lorn", "Dolor"}): rules for artist
+// splitting (artists.hpp), so the album shows on each one's page.
+struct ArtistSplit {
+    std::string text;
+    std::vector<std::string> parts;
+};
+std::vector<ArtistSplit> artistSplits(const Release& release);
 
 }  // namespace mp::core::library

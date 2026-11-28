@@ -49,6 +49,120 @@ std::string creditText(const json& j) {
     return trimText(out);
 }
 
+// The names of an artist credit, one per person or group: {"Casals", "Friends"} for "Casals & Friends".
+std::vector<std::string> creditNames(const json& j) {
+    std::vector<std::string> out;
+    const auto it = j.find("artist-credit");
+    if (it == j.end() || !it->is_array()) {
+        return out;
+    }
+    for (const json& part : *it) {
+        if (!part.is_object()) {
+            continue;
+        }
+        std::string name = trimText(str(part, "name"));
+        if (name.empty()) {
+            if (const auto a = part.find("artist"); a != part.end() && a->is_object()) {
+                name = trimText(str(*a, "name"));
+            }
+        }
+        if (!name.empty() && std::find(out.begin(), out.end(), name) == out.end()) {
+            out.push_back(name);
+        }
+    }
+    return out;
+}
+
+std::string lowerAscii(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return s;
+}
+
+// Attributes of an instrument / vocal relationship that are not an instrument.
+bool isNotInstrument(const std::string& attribute) {
+    static const char* kWords[] = {"guest", "solo", "additional", "minor", "co", "assistant", "executive", "lead",
+                                   "background", "choir", "pre", "associate", "task"};
+    return std::any_of(std::begin(kWords), std::end(kWords), [&](const char* w) { return attribute == w; });
+}
+
+// Performer relationships (instrument, vocal, performer, conductor, performing orchestra) -> credits, in the order
+// MusicBrainz lists them, each person once per role and instrument.
+std::vector<ReleaseCredit> creditsOf(const json& owner) {
+    std::vector<ReleaseCredit> out;
+    const auto rels = owner.find("relations");
+    if (rels == owner.end() || !rels->is_array()) {
+        return out;
+    }
+    for (const json& rel : *rels) {
+        if (!rel.is_object()) {
+            continue;
+        }
+        const auto a = rel.find("artist");
+        if (a == rel.end() || !a->is_object()) {
+            continue;
+        }
+        const std::string type = str(rel, "type");
+        ReleaseCredit c;
+        c.name = trimText(str(*a, "name"));
+        if (c.name.empty()) {
+            continue;
+        }
+        std::vector<std::string> attributes;
+        if (const auto at = rel.find("attributes"); at != rel.end() && at->is_array()) {
+            for (const json& v : *at) {
+                if (v.is_string()) {
+                    const std::string lower = lowerAscii(trimText(v.get<std::string>()));
+                    if (!lower.empty() && !isNotInstrument(lower)) attributes.push_back(lower);
+                }
+            }
+        }
+        if (type == "instrument") {
+            c.role = "performer";
+            c.instrument = attributes.empty() ? std::string() : attributes.front();
+        } else if (type == "vocal") {
+            c.role = "performer";
+            c.instrument = attributes.empty() ? std::string("vocals") : attributes.front();
+        } else if (type == "performer") {
+            c.role = "performer";
+        } else if (type == "conductor") {
+            c.role = "conductor";
+        } else if (type == "performing orchestra") {
+            c.role = "ensemble";
+        } else {
+            continue;  // composer, producer, engineer, recording of ...: not performers
+        }
+        if (std::find(out.begin(), out.end(), c) == out.end()) {
+            out.push_back(std::move(c));
+        }
+    }
+    return out;
+}
+
+// Works a work is part of: its "parts" relationships that point backward (the parent).
+std::vector<WorkRef> parentsOf(const json& work) {
+    std::vector<WorkRef> out;
+    const auto rels = work.find("relations");
+    if (rels == work.end() || !rels->is_array()) {
+        return out;
+    }
+    for (const json& rel : *rels) {
+        if (!rel.is_object() || str(rel, "type") != "parts" || str(rel, "direction") != "backward") {
+            continue;
+        }
+        const auto w = rel.find("work");
+        if (w == rel.end() || !w->is_object()) {
+            continue;
+        }
+        WorkRef ref{str(*w, "id"), trimText(str(*w, "title"))};
+        if (isMbid(ref.id) && std::find(out.begin(), out.end(), ref) == out.end()) {
+            out.push_back(std::move(ref));
+        }
+    }
+    return out;
+}
+
 std::optional<json> parseObject(std::string_view text) {
     json j = json::parse(text.begin(), text.end(), nullptr, /*allow_exceptions=*/false);
     if (j.is_discarded() || !j.is_object()) {
@@ -79,6 +193,7 @@ void fillCommon(const json& j, Release& r) {
     r.id = str(j, "id");
     r.title = str(j, "title");
     r.artist = creditText(j);
+    r.artistNames = creditNames(j);
     r.date = str(j, "date");
     r.year = yearOfDate(r.date);
     r.country = str(j, "country");
@@ -105,6 +220,8 @@ void fillWork(const json& recording, ReleaseTrack& t) {
         }
         if (t.work.empty()) {
             t.work = str(*w, "title");
+            t.workId = str(*w, "id");
+            t.workParents = parentsOf(*w);
         }
         const auto wr = w->find("relations");
         if (wr == w->end() || !wr->is_array()) {
@@ -278,6 +395,7 @@ std::optional<Release> parseRelease(std::string_view jsonText) {
     }
     Release r;
     fillCommon(*root, r);
+    r.credits = creditsOf(*root);
     const auto media = root->find("media");
     if (!media->is_array()) {
         return std::nullopt;
@@ -309,6 +427,7 @@ std::optional<Release> parseRelease(std::string_view jsonText) {
             rt.title = str(t, "title");
             rt.lengthMs = integer(t, "length");
             rt.artist = creditText(t);
+            rt.artistNames = creditNames(t);
             if (const auto rec = t.find("recording"); rec != t.end() && rec->is_object()) {
                 rt.id = str(*rec, "id");
                 if (rt.title.empty()) {
@@ -319,7 +438,9 @@ std::optional<Release> parseRelease(std::string_view jsonText) {
                 }
                 if (rt.artist.empty()) {
                     rt.artist = creditText(*rec);
+                    rt.artistNames = creditNames(*rec);
                 }
+                rt.credits = creditsOf(*rec);
                 fillWork(*rec, rt);
             }
             r.tracks.push_back(std::move(rt));
@@ -360,6 +481,106 @@ std::vector<CoverImage> parseCoverList(std::string_view jsonText) {
     // Fronts first; the archive lists them in upload order otherwise.
     std::stable_sort(out.begin(), out.end(), [](const CoverImage& a, const CoverImage& b) { return a.front && !b.front; });
     return out;
+}
+
+// ---- works (M7b): collections such as "The Four Seasons" ---------------------------------------------------------
+
+std::string workPath(std::string_view mbid) {
+    return "/ws/2/work/" + std::string(mbid) + "?inc=work-rels+aliases+artist-rels&fmt=json";
+}
+
+std::string workSearchPath(std::string_view title, std::string_view composer, int limit) {
+    const auto titleWords = searchWords(title);
+    std::string q = titleWords.empty() ? "work:\"" + escapeLucene(trimText(title)) + "\"" : group("work", titleWords);
+    const auto composerWords = searchWords(composer);
+    if (!composerWords.empty()) q += " AND " + group("artist", composerWords);
+    return "/ws/2/work/?query=" + percentEncode(q) + "&limit=" + std::to_string(std::clamp(limit, 1, 25)) + "&fmt=json";
+}
+
+namespace {
+// The name people read: the primary English alias, else any English alias, else the work's own title.
+std::string englishTitle(const json& work) {
+    const std::string own = trimText(str(work, "title"));
+    const auto aliases = work.find("aliases");
+    if (aliases == work.end() || !aliases->is_array()) {
+        return own;
+    }
+    std::string anyEnglish;
+    for (const json& a : *aliases) {
+        if (!a.is_object() || str(a, "locale") != "en") continue;
+        const std::string name = trimText(str(a, "name"));
+        if (name.empty()) continue;
+        const auto primary = a.find("primary");
+        if (primary != a.end() && primary->is_boolean() && primary->get<bool>()) return name;
+        if (anyEnglish.empty()) anyEnglish = name;
+    }
+    return anyEnglish.empty() ? own : anyEnglish;
+}
+
+std::string composersOf(const json& work) {
+    std::string out;
+    const auto rels = work.find("relations");
+    if (rels == work.end() || !rels->is_array()) return out;
+    for (const json& rel : *rels) {
+        if (!rel.is_object() || str(rel, "type") != "composer") continue;
+        const auto a = rel.find("artist");
+        if (a == rel.end() || !a->is_object()) continue;
+        const std::string name = trimText(str(*a, "name"));
+        if (!name.empty() && out.find(name) == std::string::npos) out += (out.empty() ? "" : "; ") + name;
+    }
+    return out;
+}
+
+MbWork workOf(const json& j) {
+    MbWork w;
+    w.id = str(j, "id");
+    w.title = trimText(str(j, "title"));
+    w.englishTitle = englishTitle(j);
+    w.type = str(j, "type");
+    w.composer = composersOf(j);
+    w.parents = parentsOf(j);
+    w.score = std::clamp(integer(j, "score"), 0, 100);
+    return w;
+}
+}  // namespace
+
+std::optional<MbWork> parseWork(std::string_view jsonText) {
+    const auto root = parseObject(jsonText);
+    if (!root || !isMbid(str(*root, "id"))) {
+        return std::nullopt;
+    }
+    return workOf(*root);
+}
+
+std::vector<MbWork> parseWorkSearch(std::string_view jsonText) {
+    std::vector<MbWork> out;
+    const auto root = parseObject(jsonText);
+    if (!root) return out;
+    const auto list = root->find("works");
+    if (list == root->end() || !list->is_array()) return out;
+    for (const json& j : *list) {
+        if (j.is_object() && isMbid(str(j, "id"))) out.push_back(workOf(j));
+    }
+    return out;
+}
+
+// An opus or catalogue set ("Il cimento dell'armonia e dell'inventione, Op. 8", "Six Sonatas, BWV 1001-1006") is less
+// telling than a named set ("Le quattro stagioni"): a parent whose title carries an opus or catalog number comes last.
+std::optional<WorkRef> chooseCollection(const std::vector<WorkRef>& parents) {
+    if (parents.empty()) {
+        return std::nullopt;
+    }
+    auto numbered = [](const std::string& title) {
+        const std::string t = lowerAscii(title);
+        for (const char* marker : {"op.", "opus", "bwv", "rv ", "hwv", "k.", "kv", "hob.", "d.", "woo"}) {
+            if (t.find(marker) != std::string::npos) return true;
+        }
+        return false;
+    };
+    for (const WorkRef& p : parents) {
+        if (!numbered(p.title)) return p;
+    }
+    return parents.front();
 }
 
 }  // namespace mp::core::library::musicbrainz

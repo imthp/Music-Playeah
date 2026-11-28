@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/library/artist_split.hpp"
 #include "core/library/likes.hpp"
 #include "core/library/tag_reader.hpp"
 #include "core/text.hpp"
@@ -43,7 +44,7 @@ void carryAlbumData(Database& db, std::int64_t from, std::int64_t to) {
     db.exec("UPDATE OR IGNORE image_overrides SET ref_id = " + t + " WHERE kind = 'album' AND ref_id = " + f);
     // Instrument chips from the files are recomputed from the credits below; everything else is the user's or MusicBrainz's.
     db.exec("UPDATE OR IGNORE album_tags SET album_id = " + t + " WHERE album_id = " + f +
-            " AND NOT (kind = 'instrument' AND source = 'file')");
+            " AND NOT (kind = 'instrument' AND source IN ('file', 'musicbrainz', 'discogs'))");
 }
 
 }  // namespace
@@ -159,9 +160,13 @@ ResolveStats resolveEntities(Database& db) {
 
     Statement update = db.prepare(
         "UPDATE tracks SET artist_id = ?1, composer_id = ?2, album_id = ?3, resolved = 1 WHERE id = ?4");
-    Statement clearCredits = db.prepare("DELETE FROM credits WHERE track_id = ?1 AND source = 'file'");
+    // The file's credits and those an online source added (credit_overrides, M7b) are made again; split links
+    // (source 'split') are rebuilt for the whole library below.
+    Statement clearCredits = db.prepare("DELETE FROM credits WHERE track_id = ?1 AND source IN ('file', 'musicbrainz', 'discogs', 'manual')");
     Statement insertCredit =
-        db.prepare("INSERT INTO credits(track_id, artist_id, role, instrument, source) VALUES (?1, ?2, ?3, ?4, 'file')");
+        db.prepare("INSERT INTO credits(track_id, artist_id, role, instrument, source) VALUES (?1, ?2, ?3, ?4, ?5)");
+    Statement onlineCredits = db.prepare(
+        "SELECT role, name, instrument, source FROM credit_overrides WHERE track_id = ?1 ORDER BY position");
     for (const Row& r : rows) {
         const std::optional<std::int64_t> artist = artistId(r.artist);
         const std::optional<std::int64_t> composer = artistId(r.composer);
@@ -194,9 +199,23 @@ ResolveStats resolveEntities(Database& db) {
             if (const std::optional<std::int64_t> who = artistId(c.name)) {
                 insertCredit.bind(1, r.id).bind(2, *who).bind(3, c.role);
                 c.instrument.empty() ? insertCredit.bind(4, nullptr) : insertCredit.bind(4, c.instrument);
+                insertCredit.bind(5, "file");
                 insertCredit.run();
             }
         }
+        onlineCredits.bind(1, r.id);
+        while (onlineCredits.step()) {
+            const std::string role = onlineCredits.getText(0);
+            const std::string instrument = onlineCredits.getText(2);
+            const std::string source = onlineCredits.getText(3);
+            if (const std::optional<std::int64_t> who = artistId(onlineCredits.getText(1))) {
+                insertCredit.bind(1, r.id).bind(2, *who).bind(3, role);
+                instrument.empty() ? insertCredit.bind(4, nullptr) : insertCredit.bind(4, instrument);
+                insertCredit.bind(5, source);
+                insertCredit.run();
+            }
+        }
+        onlineCredits.reset();
     }
 
     // An album's year is its earliest year among its tracks.
@@ -214,12 +233,19 @@ ResolveStats resolveEntities(Database& db) {
     // Instrument chips of an album come from its tracks' credits (SPEC §8b2). Recomputed for all albums:
     // one statement, and it also fixes the album a retagged track left. User tags (source 'user') stay.
     if (stats.tracks > 0) {
-        db.exec("DELETE FROM album_tags WHERE kind = 'instrument' AND source = 'file'");
+        db.exec("DELETE FROM album_tags WHERE kind = 'instrument' AND source IN ('file', 'musicbrainz', 'discogs')");
+        // File credits first, so an instrument both name is marked as the file's.
         db.exec(
             "INSERT OR IGNORE INTO album_tags(album_id, tag, kind, source) "
             "SELECT DISTINCT t.album_id, c.instrument, 'instrument', 'file' FROM credits c "
             "JOIN tracks t ON t.id = c.track_id "
             "WHERE c.instrument IS NOT NULL AND c.instrument <> '' AND c.source = 'file' AND t.album_id IS NOT NULL");
+        db.exec(
+            "INSERT OR IGNORE INTO album_tags(album_id, tag, kind, source) "
+            "SELECT DISTINCT t.album_id, c.instrument, 'instrument', c.source FROM credits c "
+            "JOIN tracks t ON t.id = c.track_id "
+            "WHERE c.instrument IS NOT NULL AND c.instrument <> '' AND c.source IN ('musicbrainz', 'discogs') "
+            "AND t.album_id IS NOT NULL");
     }
 
     // An album whose tracks all moved to one other album (its title or artist was corrected, in the files or by the
@@ -237,6 +263,13 @@ ResolveStats resolveEntities(Database& db) {
         carryAlbumData(db, from, to);
     }
 
+    // Several artists in one tag (D79): links from the parts to the tracks and albums, for the whole library (a new
+    // artist elsewhere can make "A, B" splittable). Also once after the upgrade that brought them.
+    if (stats.tracks > 0 || db.scalarInt("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'artist_links')") == 0) {
+        db.exec("DELETE FROM albums WHERE NOT EXISTS (SELECT 1 FROM tracks WHERE album_id = albums.id)");
+        rebuildArtistLinks(db);
+    }
+
     // Retagged files leave empty albums and unused artists behind. Albums/artists the user added
     // data to (tags, photos, bios, credits, works) are kept.
     db.exec(
@@ -246,6 +279,7 @@ ResolveStats resolveEntities(Database& db) {
         "NOT EXISTS (SELECT 1 FROM tracks WHERE artist_id = artists.id) AND "
         "NOT EXISTS (SELECT 1 FROM tracks WHERE composer_id = artists.id) AND "
         "NOT EXISTS (SELECT 1 FROM albums WHERE album_artist_id = artists.id) AND "
+        "NOT EXISTS (SELECT 1 FROM album_artists WHERE artist_id = artists.id) AND "
         "NOT EXISTS (SELECT 1 FROM credits WHERE artist_id = artists.id) AND "
         "NOT EXISTS (SELECT 1 FROM works WHERE composer_id = artists.id) AND "
         "NOT EXISTS (SELECT 1 FROM artist_info WHERE artist_id = artists.id) AND "

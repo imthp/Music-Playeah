@@ -28,6 +28,8 @@ struct FileTags {
     int movementTotal = 0;     // MOVEMENTTOTAL / MOVEMENTCOUNT / ©mvc, or the "/n" of "2/4"
     std::optional<double> rgTrackGain;  // dB
     std::optional<double> rgAlbumGain;
+    std::string artists;       // ARTISTS (Picard): the artist tag's people, one per line ("" = no such tag), D85
+    std::string albumArtists;  // ALBUMARTISTS, the same for the album artist
     std::string credits;  // performer/conductor/ensemble credits in the stored form, see Credit below ("" = none)
 
     // Audio properties. Codec uses the names of audio::TrackInfo::codec.

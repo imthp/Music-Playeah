@@ -46,6 +46,11 @@ LibraryController::LibraryController(QObject* parent) : QObject(parent) {
         // A scan does that: unchanged files are only compared, so it is quick; no need to ask the user (D40).
         if (!folders_.isEmpty() && library_->db().scalarInt("SELECT EXISTS(SELECT 1 FROM tracks WHERE works_done = 0)") != 0) {
             QMetaObject::invokeMethod(this, &LibraryController::scan, Qt::QueuedConnection);
+        } else if (library_->db().scalarInt("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'artist_links')") == 0 &&
+                   library_->db().scalarInt("SELECT EXISTS(SELECT 1 FROM tracks)") != 0) {
+            // M7b, D79: the links of split artist tags are made once after the upgrade (a few hundred ms).
+            overridesStore_->settle();
+            refreshCounts();
         }
     } catch (const std::exception& e) {
         library_.reset();
@@ -141,6 +146,11 @@ void LibraryController::removeFolder(const QString& path) {
         // A scan does that: unchanged files are only compared, so it is quick; no need to ask the user (D40).
         if (!folders_.isEmpty() && library_->db().scalarInt("SELECT EXISTS(SELECT 1 FROM tracks WHERE works_done = 0)") != 0) {
             QMetaObject::invokeMethod(this, &LibraryController::scan, Qt::QueuedConnection);
+        } else if (library_->db().scalarInt("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'artist_links')") == 0 &&
+                   library_->db().scalarInt("SELECT EXISTS(SELECT 1 FROM tracks)") != 0) {
+            // M7b, D79: the links of split artist tags are made once after the upgrade (a few hundred ms).
+            overridesStore_->settle();
+            refreshCounts();
         }
     } catch (const std::exception& e) {
         setError(QString::fromUtf8(e.what()));
@@ -331,6 +341,12 @@ QVariantMap LibraryController::album(qlonglong albumId) {
             "SELECT genre FROM v_tracks WHERE album_id = ?1 AND missing_since IS NULL AND genre <> '' "
             "GROUP BY genre ORDER BY COUNT(*) DESC LIMIT 1");
         out.insert(QStringLiteral("genre"), genres.value(0));
+        // M7b (D82): tracks that are in a work but have no composer tag ("No composer tag" in Browse → Works).
+        {
+            auto s = db.prepare("SELECT COUNT(*) FROM v_tracks WHERE album_id = ?1 AND missing_since IS NULL AND work_id IS NOT NULL AND composer = ''");
+            s.bind(1, static_cast<std::int64_t>(albumId));
+            out.insert(QStringLiteral("missingComposer"), s.step() ? static_cast<int>(s.getInt(0)) : 0);
+        }
         out.insert(QStringLiteral("composers"), top(
             "SELECT composer FROM v_tracks WHERE album_id = ?1 AND missing_since IS NULL AND composer <> '' "
             "GROUP BY composer ORDER BY COUNT(*) DESC, MIN(disc_no), MIN(track_no)"));

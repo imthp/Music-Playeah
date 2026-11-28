@@ -12,6 +12,8 @@ Item {
     property int recordings: 0       // recordings of this work in the library; > 1 shows a link to all of them
     property bool current: false     // a movement of this work is playing
     property var albumId: 0          // the album this work's movements are from; with workId it enables the queue menu (M5)
+    // The hairline under the header: dark on the album page's panel; the queue over Now Playing passes a faint white.
+    property color lineColor: "#1E1E23"
     signal play()
     signal recordingsClicked()        // opens the Work page (every recording you own)
 
@@ -20,7 +22,7 @@ Item {
 
     height: 64
     // Drawn on the work's panel (AlbumPage); a hairline separates the header from its movements.
-    Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 12; rightMargin: 12 } height: 1; color: "#1E1E23" }
+    Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 12; rightMargin: 12 } height: 1; color: head.lineColor }
 
     Rectangle {
         id: playButton

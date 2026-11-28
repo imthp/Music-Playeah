@@ -33,7 +33,9 @@ std::string coverFrontUrl(std::string_view releaseMbid, int size = 500);  // siz
 std::vector<Release> parseSearch(std::string_view json);
 
 // Release lookup answer (with recordings) -> the release with its tracks in disc order, composer and work filled in
-// where the recording is linked to a work. nullopt for anything that is not a release.
+// where the recording is linked to a work, performers from the recording's (and the release's) relationships: instrument
+// and vocal -> performer with the instrument, conductor, performing orchestra -> ensemble. nullopt for anything that is
+// not a release.
 std::optional<Release> parseRelease(std::string_view json);
 
 // Cover Art Archive answer -> the images of a release, front covers first.
@@ -43,6 +45,25 @@ struct CoverImage {
     bool front = false;
 };
 std::vector<CoverImage> parseCoverList(std::string_view json);
+
+// ---- works (M7b) ----
+// A work as MusicBrainz knows it: lookup (/ws/2/work/<id>?inc=work-rels+aliases+artist-rels) or search hit.
+struct MbWork {
+    std::string id;
+    std::string title;          // as MusicBrainz writes it, often the original language ("Le quattro stagioni")
+    std::string englishTitle;   // primary English alias, else `title` ("The Four Seasons")
+    std::string type;           // "Concerto", "Suite", ... ("" if unknown)
+    std::string composer;       // from composer relationships, "; " between several ("" in a bare lookup)
+    std::vector<WorkRef> parents;  // works this one is part of
+    int score = 0;              // search score 0..100 (search hits only)
+};
+std::string workPath(std::string_view mbid);
+// work:(words of the title) AND artist:(words of the composer).
+std::string workSearchPath(std::string_view title, std::string_view composer, int limit = 5);
+std::optional<MbWork> parseWork(std::string_view json);
+std::vector<MbWork> parseWorkSearch(std::string_view json);
+// Of the works a piece is part of, the one to show as its collection: a named set before an opus / catalog set.
+std::optional<WorkRef> chooseCollection(const std::vector<WorkRef>& parents);
 
 // "2012-05-01" / "2012-05" / "2012" -> 2012; 0 if it does not start with four digits.
 int yearOfDate(std::string_view date);

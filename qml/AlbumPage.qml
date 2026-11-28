@@ -20,7 +20,7 @@ Item {
     // After a fix the album may have merged into another one (its new name already existed): show that one.
     signal albumReplaced(var newId)
     // True while a dialog or the menu of this page is open: Main leaves Esc to them.
-    readonly property bool modalOpen: fixDialog.visible || coverDialog.visible || albumMenu.visible
+    readonly property bool modalOpen: fixDialog.visible || coverDialog.visible || albumMenu.visible || composerDialog.visible
 
     property var info: ({})
     property var tracks: []
@@ -320,6 +320,32 @@ Item {
                 }
             }
 
+            // ---- works without a composer (M7b, D82): a quiet line that leads to suggestions
+            Item { width: 1; height: (page.info.missingComposer || 0) > 0 ? 20 : 0 }
+            Rectangle {
+                visible: (page.info.missingComposer || 0) > 0
+                width: parent.width
+                height: visible ? 52 : 0
+                radius: 12
+                color: Theme.surfaceCard
+                border { width: 1; color: Theme.chipBorder }
+                Text {
+                    anchors { left: parent.left; leftMargin: 18; right: suggestButton.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                    text: page.plural(page.info.missingComposer || 0, "track") + " in works have no composer tag."
+                    elide: Text.ElideRight
+                    color: Theme.textSecondary
+                    font { family: Theme.fontUi; pixelSize: Theme.sizeBody }
+                }
+                Text {
+                    id: suggestButton
+                    anchors { right: parent.right; rightMargin: 18; verticalCenter: parent.verticalCenter }
+                    text: "Suggest a composer"
+                    color: suggestMouse.containsMouse ? Theme.textPrimary : Theme.accent
+                    font { family: Theme.fontUi; pixelSize: Theme.sizeBody; weight: Font.DemiBold }
+                    MouseArea { id: suggestMouse; anchors { fill: parent; margins: -8 } hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: composerDialog.openFor(page.albumId) }
+                }
+            }
+
             // ---- column header
             Item { width: 1; height: 24 }
             Item {
@@ -417,6 +443,10 @@ Item {
     }
     CoverDialog {
         id: coverDialog
+        anchors.fill: parent
+    }
+    ComposerDialog {
+        id: composerDialog
         anchors.fill: parent
     }
 }

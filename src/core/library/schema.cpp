@@ -375,6 +375,84 @@ CREATE TABLE online_cache (
 )sql");
 }
 
+// v10 (M7b, D77–D82): the rest of the metadata fixes.
+//  - credit_overrides: performers and instruments from MusicBrainz / Discogs, turned into `credits` rows by the entity
+//    pass like the file's own credits (credits_raw). Files untouched (D18).
+//  - artist_splits: what one artist text means as people ("Lorn, Dolor" -> Lorn + Dolor, or "keep whole"), the user's
+//    or MusicBrainz's word over the automatic rules. album_artists: the album artist parts (track artist parts are
+//    `credits` rows with role 'artist', source 'split'). Both rebuilt by the entity pass.
+//  - work_aliases / work_assignments: works merged or split by hand, applied after every detection. work_mb: which
+//    MusicBrainz work a library work is, and the collection ("The Four Seasons") it belongs to.
+void migrateToV10(Database& db) {
+    db.exec(R"sql(
+CREATE TABLE credit_overrides (
+  track_id    INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL,
+  role        TEXT NOT NULL,                 -- performer / conductor / ensemble
+  name        TEXT NOT NULL,
+  instrument  TEXT NOT NULL DEFAULT '',
+  source      TEXT NOT NULL,                 -- musicbrainz / discogs / manual
+  source_id   TEXT,
+  updated_at  INTEGER NOT NULL,
+  PRIMARY KEY (track_id, position)
+) WITHOUT ROWID;
+
+CREATE TABLE artist_splits (
+  name_key    TEXT PRIMARY KEY,              -- normalizeText of the artist text as tagged
+  name        TEXT NOT NULL,
+  parts       TEXT NOT NULL,                 -- newline-separated; one line = keep the text whole
+  source      TEXT NOT NULL,                 -- manual / musicbrainz
+  updated_at  INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE album_artists (
+  album_id    INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+  artist_id   INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL,
+  PRIMARY KEY (album_id, artist_id)
+) WITHOUT ROWID;
+CREATE INDEX idx_album_artists_artist ON album_artists(artist_id);
+CREATE INDEX idx_credits_role ON credits(role, artist_id);
+
+CREATE TABLE work_aliases (
+  from_key    TEXT PRIMARY KEY,              -- works.work_key of the work merged away
+  to_key      TEXT NOT NULL,                 -- the work it became part of
+  from_title  TEXT NOT NULL,
+  to_title    TEXT NOT NULL,
+  created_at  INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE work_assignments (
+  track_id    INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+  work_key    TEXT NOT NULL,                 -- '' = in no work
+  title       TEXT NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+
+CREATE TABLE work_mb (
+  work_key          TEXT PRIMARY KEY,
+  mbid              TEXT NOT NULL,           -- the MusicBrainz work this library work is ('' = looked for, not found)
+  title             TEXT NOT NULL DEFAULT '',
+  collection_mbid   TEXT NOT NULL DEFAULT '',-- '' = part of no set (or not known yet, see checked_at)
+  collection_title  TEXT NOT NULL DEFAULT '',
+  source            TEXT NOT NULL,           -- release (the album was matched) / search (found by title)
+  checked_at        INTEGER NOT NULL         -- 0 = the collection is still to be asked for
+) WITHOUT ROWID;
+)sql");
+}
+
+// v11 (D85): the file's own lists of artist names (Picard's ARTISTS / ALBUMARTISTS), the best split of an artist text
+// short of the user's or MusicBrainz's. Files are read again once to fill them; the artist links are rebuilt (they
+// also leave out a composer named in the artist tag now).
+void migrateToV11(Database& db) {
+    db.exec(R"sql(
+ALTER TABLE tracks ADD COLUMN artists_raw TEXT NOT NULL DEFAULT '';        -- ARTISTS values, one per line
+ALTER TABLE tracks ADD COLUMN album_artists_raw TEXT NOT NULL DEFAULT '';  -- ALBUMARTISTS values, one per line
+UPDATE tracks SET mtime = -1;
+DELETE FROM meta WHERE key = 'artist_links';
+)sql");
+}
+
 struct Migration {
     int version;
     void (*apply)(Database&);
@@ -390,6 +468,8 @@ constexpr Migration kMigrations[] = {
     {7, migrateToV7},
     {8, migrateToV8},
     {9, migrateToV9},
+    {10, migrateToV10},
+    {11, migrateToV11},
 };
 
 }  // namespace

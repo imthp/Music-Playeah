@@ -58,6 +58,7 @@ struct TagSpec {
     std::string gainTrack;       // "-6.54 dB"
     std::string gainAlbum;
     std::vector<std::string> performers;  // PERFORMER values, "Name (instrument)"
+    std::vector<std::string> artists;     // ARTISTS values (Picard's list of the artist tag's people)
     std::string conductor;
 };
 
@@ -120,6 +121,13 @@ inline void tagFile(const fs::path& path, const TagSpec& t) {
             list.append(TagLib::String(p, TagLib::String::UTF8));
         }
         props.replace("PERFORMER", list);
+    }
+    if (!t.artists.empty()) {
+        TagLib::StringList list;
+        for (const std::string& a : t.artists) {
+            list.append(TagLib::String(a, TagLib::String::UTF8));
+        }
+        props.replace("ARTISTS", list);
     }
     ref.file()->setProperties(props);
     REQUIRE(ref.save());

@@ -63,6 +63,25 @@ std::string property(const tl::PropertyMap& props, std::initializer_list<const c
     return {};
 }
 
+// Every value of the first key present, one per line (multi-value tags such as Picard's ARTISTS). A single value that
+// is itself "A; B" (how some taggers write a list into one frame) is not split here: the names stay as written.
+std::string propertyLines(const tl::PropertyMap& props, std::initializer_list<const char*> keys) {
+    for (const char* key : keys) {
+        const auto it = props.find(key);
+        if (it == props.end()) continue;
+        std::string joined;
+        for (const tl::String& value : it->second) {
+            std::string v = trimText(utf8(value));
+            std::replace_if(v.begin(), v.end(), [](char ch) { return ch == '\n' || ch == '\r'; }, ' ');
+            if (v.empty()) continue;
+            joined += joined.empty() ? "" : "\n";
+            joined += v;
+        }
+        if (!joined.empty()) return joined;
+    }
+    return {};
+}
+
 // MP4 atoms TagLib does not map to properties (checked against 1.13): ©wrk ©mvn ©mvi ©mvc.
 // "\xC2\xA9" is © in UTF-8.
 std::string mp4Text(const tl::MP4::Tag& tag, const char* atom) {
@@ -314,9 +333,24 @@ bool readTags(const std::filesystem::path& file, FileTags& out, std::string& err
         out.rgAlbumGain = parseGainDb(property(props, {"REPLAYGAIN_ALBUM_GAIN"}));
 
         out.credits = readCredits(props);
+        out.artists = propertyLines(props, {"ARTISTS"});
+        out.albumArtists = propertyLines(props, {"ALBUMARTISTS", "ALBUM ARTISTS"});
 
         if (const auto* mp4 = dynamic_cast<tl::MP4::File*>(ref.file()); mp4 != nullptr && mp4->tag() != nullptr) {
             const tl::MP4::Tag& tag = *mp4->tag();
+            auto freeform = [&](const char* atom) {
+                const tl::String key(atom, tl::String::UTF8);
+                std::string joined;
+                if (tag.contains(key)) {
+                    for (const tl::String& v : tag.item(key).toStringList()) {
+                        const std::string t = trimText(utf8(v));
+                        if (!t.empty()) joined += (joined.empty() ? "" : "\n") + t;
+                    }
+                }
+                return joined;
+            };
+            if (out.artists.empty()) out.artists = freeform("----:com.apple.iTunes:ARTISTS");
+            if (out.albumArtists.empty()) out.albumArtists = freeform("----:com.apple.iTunes:ALBUMARTISTS");
             if (out.workTag.empty()) {
                 out.workTag = mp4Text(tag, "\xC2\xA9wrk");
             }

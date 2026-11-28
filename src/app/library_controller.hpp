@@ -9,6 +9,7 @@
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
+#include <deque>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -24,6 +25,7 @@
 #include "core/library/scanner.hpp"
 #include "core/library/search.hpp"
 #include "core/library/search_load.hpp"
+#include "core/library/work_edits.hpp"
 #include "core/library/work_tree.hpp"
 #include "online_client.hpp"
 
@@ -66,6 +68,11 @@ class LibraryController : public QObject {
     Q_PROPERTY(int historyRevision READ historyRevision NOTIFY historyChanged)
     // Milestone 7a: true while a MusicBrainz / Cover Art Archive request of the fix-metadata dialog is under way.
     Q_PROPERTY(bool metadataBusy READ metadataBusy NOTIFY metadataBusyChanged)
+    // Milestone 7b: a Discogs personal token is stored (QSettings, never in the database or the cache).
+    Q_PROPERTY(bool discogsTokenSet READ discogsTokenSet NOTIFY discogsChanged)
+    // Milestone 7b: MusicBrainz collections are being looked up in the background; the text says how far.
+    Q_PROPERTY(bool collectionsBusy READ collectionsBusy NOTIFY collectionsChanged)
+    Q_PROPERTY(QString collectionsText READ collectionsText NOTIFY collectionsChanged)
 
 public:
     explicit LibraryController(QObject* parent = nullptr);
@@ -91,6 +98,9 @@ public:
     int playlistsRevision() const { return playlistsRevision_; }
     int historyRevision() const { return historyRevision_; }
     bool metadataBusy() const { return metadataBusy_ > 0; }
+    bool discogsTokenSet() const { return !discogsToken().isEmpty(); }
+    bool collectionsBusy() const { return collectionsRunning_; }
+    QString collectionsText() const { return collectionsText_; }
 
     // Adds a music folder (from a FolderDialog) and scans it.
     Q_INVOKABLE void addFolder(const QUrl& folder);
@@ -250,11 +260,15 @@ public:
     // MusicBrainz. searchReleases() answers by `releasesFound`; previewRelease() by `releasePreview`; both are
     // asynchronous (the first search may wait a second behind another request) and answers for an older request are dropped.
     // `releases`: [{id, title, artist, year, country, label, format, trackCount, match (0..100), best}] best first.
-    Q_INVOKABLE void searchReleases(qlonglong albumId, const QString& album, const QString& artist);
+    // `source`: "musicbrainz" (default) or "discogs" (M7b; needs the token, see setDiscogsToken). Each release map also
+    // carries its `source`.
+    Q_INVOKABLE void searchReleases(qlonglong albumId, const QString& album, const QString& artist,
+                                    const QString& source = QStringLiteral("musicbrainz"));
     // `preview`: {releaseId, title, artist, year, trackCount, confidence (0..100), rows: [{index, scope ("album" / "track"),
     // trackId, track (label of the track), field, label, current, proposed, selected}], unmatched [{id, title}],
-    // unmatchedRelease, coverUrl}.
-    Q_INVOKABLE void previewRelease(qlonglong albumId, const QString& releaseId);
+    // unmatchedRelease, coverUrl, source}. M7b: a row with field "credits" carries the performers and instruments (summaries in
+    // current / proposed); an artist row with `fromPerformers` was built from them because the source credits the composer.
+    Q_INVOKABLE void previewRelease(qlonglong albumId, const QString& releaseId, const QString& source = QStringLiteral("musicbrainz"));
     // Applies the rows of the last preview whose `index` is in `rowIndexes`; `withCover` also takes the release's front
     // cover from the Cover Art Archive (answers later by `coverChanged`). Result as saveAlbumEdits().
     Q_INVOKABLE QVariantMap applyRelease(qlonglong albumId, const QVariantList& rowIndexes, bool withCover);
@@ -275,8 +289,53 @@ public:
     Q_INVOKABLE bool clearAlbumCover(qlonglong albumId);  // back to the file's own art
     static QString coversFolder();                        // `covers/` under the app data folder
 
+    // ---- Milestone 7b (library_controller_curation.cpp and the metadata file) ------------------------------------------
+    // Discogs (D77): the user's personal token. "" removes it. Not tested against the real service (the UI says so).
+    Q_INVOKABLE void setDiscogsToken(const QString& token);
+
+    // Several artists in one tag (D79). For each artist text on the album (album artist first, then the track artists):
+    // {text, parts (as the library splits it now), rule ("" automatic, "manual", "musicbrainz")}.
+    Q_INVOKABLE QVariantList albumArtistSplits(qlonglong albumId);
+    // The people one text means: several names = split, one = keep whole, none = back to automatic. Library-wide.
+    Q_INVOKABLE bool setArtistParts(const QString& text, const QStringList& parts);
+
+    // Artist / composer photos (D25): the picture is copied into the app data folder. {ok, message}.
+    Q_INVOKABLE QVariantMap setArtistPhotoFromFile(qlonglong artistId, const QUrl& file);
+    Q_INVOKABLE bool clearArtistPhoto(qlonglong artistId);
+
+    // Works by hand (D80). Every call answers with the id of the work to show afterwards (0 = none, -1 = failed).
+    // workEdits: {merged: [{key, title}], assignedTracks, madeByHand, mbid, collection, collectionChecked}.
+    Q_INVOKABLE QVariantMap workEdits(qlonglong workId);
+    // The composer's other works, maps as works(): what a work can be merged into or a recording moved to.
+    Q_INVOKABLE QVariantList mergeCandidates(qlonglong workId);
+    Q_INVOKABLE qlonglong mergeWork(qlonglong fromWorkId, qlonglong intoWorkId);
+    Q_INVOKABLE qlonglong unmergeWork(qlonglong workId, const QString& fromKey);
+    Q_INVOKABLE qlonglong splitRecording(qlonglong workId, qlonglong albumId, const QString& title);
+    Q_INVOKABLE qlonglong detachRecording(qlonglong workId, qlonglong albumId);
+    Q_INVOKABLE qlonglong moveRecording(qlonglong workId, qlonglong albumId, qlonglong intoWorkId);
+    Q_INVOKABLE qlonglong resetWork(qlonglong workId);
+
+    // MusicBrainz collections (D81): looks the given works up by title (those not known yet), then the set each belongs
+    // to. In the background, one request a second; collectionsText says how far; collectionsFinished when done.
+    // Applying a MusicBrainz release starts the same lookup for the album's works on its own.
+    Q_INVOKABLE void findCollections(const QVariantList& workIds);
+    Q_INVOKABLE void cancelCollections();
+
+    // Albums whose works have no composer tag (D82): [{albumId, title, artist, artHash, tracks, works}].
+    Q_INVOKABLE QVariantList albumsWithoutComposer();
+    // Offline suggestions, best first: [{name, reason ("catalog" / "title" / "album_artist"), detail}].
+    Q_INVOKABLE QVariantList composerSuggestions(qlonglong albumId);
+    // MusicBrainz's answer, by `composerFound(albumId, [{name, tracks}], releaseTitle, error)`.
+    Q_INVOKABLE void askComposerOnline(qlonglong albumId);
+    // Sets the composer of the album's tracks that have none (a correction, D18). Result as saveAlbumEdits().
+    Q_INVOKABLE QVariantMap applyComposer(qlonglong albumId, const QString& name);
+
 signals:
     void metadataBusyChanged();
+    void discogsChanged();
+    void collectionsChanged();
+    void collectionsFinished(int found, const QString& message);
+    void composerFound(qlonglong albumId, const QVariantList& composers, const QString& releaseTitle, const QString& error);
     void releasesFound(qlonglong albumId, const QVariantList& releases, const QString& error);
     void releasePreview(qlonglong albumId, const QVariantMap& preview, const QString& error);
     void coversFound(qlonglong albumId, const QVariantList& covers, const QString& error);
@@ -293,7 +352,7 @@ signals:
     void likesChanged();
 
 private:
-    void runReleaseSearch(qlonglong albumId, const QString& albumTitle, const QString& artist, int token);
+    void runReleaseSearch(qlonglong albumId, const QString& albumTitle, const QString& artist, const QString& source, int token);
     void handleProgress(const core::library::ScanProgress& progress);
     void handleDone(const core::library::ScanSummary& summary);
     void refreshFolders();
@@ -322,6 +381,22 @@ private:
     void busy(int delta);
     QVariantMap editResult(const core::library::OverrideOutcome& out, qlonglong albumId, const QString& what);
     QVariantMap storeCover(qlonglong albumId, const QByteArray& bytes, const char* source);
+    // M7b
+    QVariantMap storeImage(const char* kind, qlonglong refId, const QByteArray& bytes, const char* source);
+    QString discogsToken() const;
+    OnlineClient::Headers discogsHeaders() const;
+    QStringList personParts(const QString& name);
+    QString photoHash(std::int64_t artistId);
+    void linkWorksFromRelease(qlonglong albumId, const core::library::Release& release);
+    struct CollectionStep {
+        bool search = false;                 // find the MusicBrainz work by title first
+        core::library::UnlinkedWork work;    // search
+        core::library::WorkLink link;        // the piece whose collection is asked for
+    };
+    void queueCollections(std::vector<CollectionStep> steps);
+    void pumpCollections();
+    void finishCollectionStep(bool found);
+    qlonglong afterWorkEdit(std::int64_t workId);
     struct FixSession {
         qlonglong albumId = 0;
         core::library::LibraryAlbum album;
@@ -367,6 +442,15 @@ private:
     FixSession fix_;
     int metadataBusy_ = 0;
     int searchToken_ = 0;   // each request of the fix dialog takes the next number; older answers are dropped
+    int composerToken_ = 0;
+    std::deque<CollectionStep> collectionSteps_;
+    bool collectionsRunning_ = false;
+    int collectionsTotal_ = 0;
+    int collectionsDone_ = 0;
+    int collectionsFound_ = 0;
+    int collectionsGeneration_ = 0;   // cancel: answers of an older run are dropped
+    QString collectionsText_;
+    QHash<QString, QString> collectionTitles_;  // MusicBrainz work id -> English title, for this session
 };
 
 }  // namespace mp::app

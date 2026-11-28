@@ -18,6 +18,7 @@ qt_add_executable(music_playeah
   library_controller_playlists.cpp
   library_controller_history.cpp
   library_controller_metadata.cpp
+  library_controller_curation.cpp
   library_controller.hpp
   library_util.hpp
 )
@@ -206,6 +207,15 @@ set_source_files_properties(${MP_QML_DIR}/ModalFrame.qml PROPERTIES
 set_source_files_properties(${MP_QML_DIR}/AlbumMenu.qml PROPERTIES
   QT_RESOURCE_ALIAS AlbumMenu.qml
 )
+set_source_files_properties(${MP_QML_DIR}/ActionMenu.qml PROPERTIES
+  QT_RESOURCE_ALIAS ActionMenu.qml
+)
+set_source_files_properties(${MP_QML_DIR}/ComposerDialog.qml PROPERTIES
+  QT_RESOURCE_ALIAS ComposerDialog.qml
+)
+set_source_files_properties(${MP_QML_DIR}/WorkPickerDialog.qml PROPERTIES
+  QT_RESOURCE_ALIAS WorkPickerDialog.qml
+)
 
 qt_add_qml_module(music_playeah
   URI MusicPlayeah
@@ -260,6 +270,9 @@ qt_add_qml_module(music_playeah
     ${MP_QML_DIR}/CoverDialog.qml
     ${MP_QML_DIR}/ModalFrame.qml
     ${MP_QML_DIR}/AlbumMenu.qml
+    ${MP_QML_DIR}/ActionMenu.qml
+    ${MP_QML_DIR}/ComposerDialog.qml
+    ${MP_QML_DIR}/WorkPickerDialog.qml
 )
 
 qt_add_resources(music_playeah "fonts"

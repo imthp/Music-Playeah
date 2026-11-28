@@ -64,9 +64,11 @@ void loadAlbums(Database& db, SearchIndex& index) {
 void loadArtists(Database& db, SearchIndex& index) {
     Statement s = db.prepare(
         "SELECT ar.id, ar.name, "
-        "(SELECT COUNT(*) FROM albums a WHERE a.album_artist_id = ar.id AND EXISTS "
+        "(SELECT COUNT(*) FROM albums a WHERE (a.album_artist_id = ar.id OR a.id IN "
+        "   (SELECT album_id FROM album_artists WHERE artist_id = ar.id)) AND EXISTS "
         "   (SELECT 1 FROM tracks t WHERE t.album_id = a.id AND t.missing_since IS NULL)) AS led, "
-        "(SELECT COUNT(*) FROM tracks t WHERE t.artist_id = ar.id AND t.missing_since IS NULL) AS tracks "
+        "(SELECT COUNT(*) FROM tracks t WHERE (t.artist_id = ar.id OR t.id IN "
+        "   (SELECT track_id FROM credits WHERE artist_id = ar.id AND role = 'artist')) AND t.missing_since IS NULL) AS tracks "
         "FROM artists ar WHERE led > 0 OR tracks > 0");
     while (s.step()) {
         SearchItem item;

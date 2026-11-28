@@ -338,6 +338,7 @@ Rectangle {
                 }
                 WorkHeader {
                     x: 38; width: parent.width - 38 - 8; height: 64
+                    lineColor: panel.overNowPlaying ? "#1AFFFFFF" : "#1E1E23"   // over the blurred cover a dark line reads as black
                     workId: d.track.workId || 0
                     albumId: d.track.albumId || 0
                     title: WorkTitles.stripCatalog(d.track.workTitle || "", d.track.catalog || "")

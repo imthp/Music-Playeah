@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/library/database.hpp"
+#include "core/library/release.hpp"
 
 namespace mp::core::library {
 
@@ -68,7 +69,14 @@ public:
     // A value equal to the file's own tag removes the override instead: there is nothing to remember.
     OverrideOutcome apply(const std::vector<OverrideChange>& changes, std::string_view source, std::string_view sourceId = {});
 
-    // Back to the file's tag. Returns how many overrides were removed.
+    // Performers and instruments from an online source (M7b, D78): each track's credits from that source are replaced
+    // by `credits` (an empty list removes them). Stored in credit_overrides, turned into `credits` by the entity pass.
+    // Returns how many tracks changed.
+    int applyCredits(const std::vector<std::pair<std::int64_t, std::vector<ReleaseCredit>>>& credits, std::string_view source,
+                     std::string_view sourceId = {});
+
+    // Back to the file's tag. Returns how many overrides were removed (revertTrack / revertAlbum also drop the credits an
+    // online source added).
     int revertField(std::int64_t trackId, std::string_view field);
     int revertTrack(std::int64_t trackId);
     int revertAlbum(std::int64_t albumId);

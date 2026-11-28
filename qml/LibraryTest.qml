@@ -9,6 +9,13 @@ Item {
     id: page
 
     readonly property int pad: 24
+    // M7b: Settings also holds the metadata switches until the real settings page (M10).
+    signal reviewComposersRequested()
+    property int missingComposers: 0
+    function countMissing() { missingComposers = Library.albumsWithoutComposer().length; }
+    onVisibleChanged: if (visible) countMissing()
+    Component.onCompleted: countMissing()
+    Connections { target: Library; function onRevisionChanged() { if (page.visible) page.countMissing(); } }
 
     // ---------------------------------------------------------------- small components
 
@@ -201,6 +208,65 @@ Item {
             color: Theme.textSecondary
             wrapMode: Text.Wrap
             elide: Text.ElideNone
+        }
+
+        // Metadata (M7b): composers to suggest, and the Discogs token.
+        Column {
+            width: parent.width
+            spacing: 10
+            CapsLabel { text: "Metadata" }
+            Row {
+                spacing: 16
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: page.missingComposers === 0 ? "Every album with works has a composer."
+                        : page.missingComposers + (page.missingComposers === 1 ? " album has" : " albums have") + " works without a composer tag."
+                    color: Theme.textSecondary
+                }
+                Pill {
+                    visible: page.missingComposers > 0
+                    text: "Suggest composers…"
+                    enabled: !Library.scanning
+                    onClicked: page.reviewComposersRequested()
+                }
+            }
+            Row {
+                spacing: 12
+                Rectangle {
+                    width: 340; height: Theme.hitTarget
+                    radius: Theme.radiusInput
+                    color: Theme.surfaceCard
+                    border { width: 1; color: token.activeFocus ? Theme.textTertiary : Theme.borderButton }
+                    TextInput {
+                        id: token
+                        anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                        verticalAlignment: TextInput.AlignVCenter
+                        echoMode: TextInput.Password
+                        color: Theme.textPrimary
+                        selectByMouse: true
+                        clip: true
+                        font { family: Theme.fontFamily; pixelSize: Theme.sizeBody }
+                        onAccepted: if (text.trim().length > 0) { Library.setDiscogsToken(text); text = ""; }
+                    }
+                    Label {
+                        anchors { fill: parent; leftMargin: 14 }
+                        verticalAlignment: Text.AlignVCenter
+                        visible: token.text.length === 0
+                        text: Library.discogsTokenSet ? "Discogs token saved" : "Discogs personal token (optional)"
+                        color: Theme.textTertiary
+                    }
+                }
+                Pill { text: "Save"; enabled: token.text.trim().length > 0; onClicked: { Library.setDiscogsToken(token.text); token.text = ""; } }
+                Pill { text: "Remove"; visible: Library.discogsTokenSet; onClicked: Library.setDiscogsToken("") }
+            }
+            Label {
+                width: parent.width
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: "Discogs is untested: it was built from Discogs' documentation without trying the real service, so it may fail or crash the app. MusicBrainz needs no token."
+                color: Theme.textTertiary
+                font.pixelSize: Theme.sizeMeta
+            }
         }
     }
 

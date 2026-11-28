@@ -6,6 +6,8 @@ import "Format.js" as Format
 // Work page (M4b): one work and every recording of it you own. Each recording is the work's section of its album
 // (cover, album, performer, year, the movements), not the whole album. Opened from "N recordings in your library"
 // on an album, and from work rows in Search and Liked.
+// M7b (D80, D81): the work can be merged into another, a recording split off, moved or taken out, and its MusicBrainz
+// collection ("The Four Seasons") looked up. `workReplaced(id)` asks Main to show another work (0: none, go back).
 Item {
     id: page
     property var workId: 0
@@ -15,8 +17,11 @@ Item {
     signal artistClicked(string name)
     signal composerClicked(string name)
     signal searchRequested(string text)
+    signal workReplaced(var newId)
+    readonly property bool modalOpen: workMenu.visible || picker.visible
 
     property var info: ({})
+    property var edits: ({})             // Library.workEdits(): merges, hand-made assignments, MusicBrainz collection
     property var sections: []            // [{rec, tracks}] in album order
     property bool dirty: true
     property string instrument: ""       // "" = every recording; else only albums tagged with this instrument
@@ -64,6 +69,7 @@ Item {
     function reload() {
         dirty = false;
         info = workId ? Library.work(workId) : ({});
+        edits = workId ? Library.workEdits(workId) : ({});
         const out = [];
         if (workId) for (const r of Library.workRecordings(workId)) out.push({ rec: r, tracks: Library.workTracks(workId, r.albumId) });
         sections = out;
@@ -88,6 +94,29 @@ Item {
         const s = shownSections[si];
         if (s && s.tracks.length > 0) Player.playTracks(s.tracks, index || 0, info.title || "");
     }
+    // After an edit: stay when this work still has recordings to show, else move on to where they went.
+    function changed(newId, stay) {
+        if (newId < 0) { TrackActions.toast(Library.errorText.length > 0 ? Library.errorText : "That did not work."); return; }
+        if (stay || newId === workId) invalidate();
+        else workReplaced(newId);
+    }
+    function menuFor(item, list, ctx) {
+        const p = item.mapToItem(page, 0, item.height + 6);
+        workMenu.openAt(p.x, p.y, list, ctx);
+    }
+    readonly property var workActions: {
+        const out = [{ key: "merge", label: "Merge into another work…", icon: "albums" },
+                     { key: "collection", label: "Find its collection on MusicBrainz", icon: "search" }];
+        if (edits.madeByHand || (edits.assignedTracks || 0) > 0)
+            out.push({ separator: true }, { key: "reset", label: "Put the recordings back", icon: "undo" });
+        return out;
+    }
+    readonly property var recordingActions: [
+        { key: "split", label: "Make this a separate work", icon: "plus" },
+        { key: "move", label: "Move to another work…", icon: "albums" },
+        { key: "detach", label: "Not a work", icon: "close" }
+    ]
+
     function trackNumber(t, i) { return t.movementNo > 0 ? Format.roman(t.movementNo) + "." : String(i + 1); }
     function trackTitle(t) { return (t.movementName || "").length > 0 ? t.movementName : t.title; }
 
@@ -155,6 +184,52 @@ Item {
                     font { family: Theme.fontUi; pixelSize: 16; weight: Font.Medium }
                 }
             }
+            // M7b: where the work stands: its collection, works merged into it, recordings put here by hand.
+            Text {
+                visible: (page.edits.collection || "").length > 0
+                text: "Part of " + (page.edits.collection || "") + " · from MusicBrainz"
+                color: Theme.textSecondary
+                font { family: Theme.fontUi; pixelSize: Theme.sizeBody }
+            }
+            Repeater {
+                model: page.edits.merged || []
+                delegate: Row {
+                    required property var modelData
+                    spacing: 8
+                    Text {
+                        text: "Includes \u201C" + modelData.title + "\u201D (merged by you)"
+                        color: Theme.textTertiary
+                        font { family: Theme.fontUi; pixelSize: Theme.sizeBody - 1 }
+                    }
+                    LinkText {
+                        size: Theme.sizeBody - 1
+                        text: "Undo"
+                        color: Theme.accent
+                        onClicked: page.changed(Library.unmergeWork(page.workId, modelData.key))
+                    }
+                }
+            }
+            Row {
+                visible: page.edits.madeByHand || (page.edits.assignedTracks || 0) > 0
+                spacing: 8
+                Text {
+                    text: page.edits.madeByHand ? "Split off by you" : "Has recordings you moved here"
+                    color: Theme.textTertiary
+                    font { family: Theme.fontUi; pixelSize: Theme.sizeBody - 1 }
+                }
+                LinkText {
+                    size: Theme.sizeBody - 1
+                    text: "Put back"
+                    color: Theme.accent
+                    onClicked: page.changed(Library.resetWork(page.workId))
+                }
+            }
+            Text {
+                visible: Library.collectionsBusy
+                text: Library.collectionsText
+                color: Theme.textTertiary
+                font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
+            }
             Row {
                 topPadding: 6
                 spacing: 10
@@ -165,6 +240,12 @@ Item {
                     iconFilled: like.liked
                     iconColor: like.liked ? Theme.accent : Theme.textPrimary
                     onClicked: like.toggle()
+                }
+                PillButton {
+                    id: workMore
+                    icon: "more"
+                    enabledAction: page.workId ? true : false
+                    onClicked: page.menuFor(workMore, page.workActions, null)
                 }
             }
             // sort chips, then instrument chips (guitar / lute / violin ... versions of the same work)
@@ -237,9 +318,22 @@ Item {
                         MouseArea { id: albumMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: page.albumClicked({ id: cell.modelData.rec.albumId, workId: page.workId }) }
                     }
                 }
+                Item {
+                    id: recMore
+                    anchors { right: recPlay.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
+                    width: 36; height: 36
+                    Rectangle { anchors.fill: parent; radius: 18; color: recMoreMouse.containsMouse ? Theme.rowHover : "transparent" }
+                    Icon { anchors.centerIn: parent; name: "more"; size: 16; strokeWidth: 3; color: Theme.textSecondary }
+                    MouseArea {
+                        id: recMoreMouse
+                        anchors.fill: parent
+                        hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: page.menuFor(recMore, page.recordingActions, { albumId: cell.modelData.rec.albumId })
+                    }
+                }
                 Text {
                     id: recTime
-                    anchors { right: recPlay.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                    anchors { right: recMore.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
                     text: cell.kind === "rec" ? Format.time(cell.modelData.rec.durationMs) : ""
                     color: Theme.textSecondary
                     font { family: Theme.fontUi; pixelSize: Theme.sizeBody; features: ({ "tnum": 1 }) }
@@ -291,5 +385,56 @@ Item {
         }
     }
     SmoothScroll { anchors.fill: list; flickable: list }
+
+    // ---------------------------------------------------------------- works by hand (M7b)
+    ActionMenu {
+        id: workMenu
+        anchors.fill: parent
+        onTriggered: (key, ctx) => {
+            const others = page.sections.length > 1;
+            if (key === "merge") {
+                picker.mode = "merge";
+                picker.openFor(page.workId, "Merge into…", "Every recording of \u201C" + (page.info.title || "") + "\u201D joins the work you pick, now and after later scans. The other work's page can undo it.");
+            } else if (key === "collection") {
+                Library.findCollections([page.workId]);
+                TrackActions.toast("Asking MusicBrainz…");
+            } else if (key === "reset") {
+                page.changed(Library.resetWork(page.workId));
+            } else if (key === "split") {
+                const id = Library.splitRecording(page.workId, ctx.albumId, "");
+                if (id >= 0) TrackActions.toast("That recording is a work of its own now");
+                page.changed(id, others);
+            } else if (key === "move") {
+                picker.mode = "move";
+                picker.albumId = ctx.albumId;
+                picker.openFor(page.workId, "Move this recording to…", "Only this album's recording moves; the rest stays here.");
+            } else if (key === "detach") {
+                const id = Library.detachRecording(page.workId, ctx.albumId);
+                if (id >= 0) TrackActions.toast("Those tracks are in no work now");
+                page.changed(id, others);
+            }
+        }
+    }
+    WorkPickerDialog {
+        id: picker
+        property string mode: "merge"
+        property var albumId: 0
+        anchors.fill: parent
+        onPicked: (target) => {
+            if (mode === "merge") {
+                const id = Library.mergeWork(page.workId, target);
+                if (id >= 0) TrackActions.toast("Merged");
+                page.changed(id);
+            } else {
+                const id = Library.moveRecording(page.workId, albumId, target);
+                if (id >= 0) TrackActions.toast("Moved");
+                page.changed(id, page.sections.length > 1);
+            }
+        }
+    }
+    Connections {
+        target: Library
+        function onCollectionsFinished(found, message) { if (page.visible) TrackActions.toast(message); }
+    }
     VScrollBar { flickable: list; anchors { right: parent.right; rightMargin: 6; top: list.top; bottom: list.bottom } }
 }

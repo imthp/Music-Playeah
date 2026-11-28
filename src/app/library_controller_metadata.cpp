@@ -6,6 +6,8 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QRegularExpression>
+#include <QSettings>
 #include <QFile>
 #include <QImage>
 #include <QSaveFile>
@@ -19,7 +21,10 @@
 
 #include "art_provider.hpp"
 #include "core/library/art.hpp"
+#include "core/library/artist_split.hpp"
+#include "core/library/discogs.hpp"
 #include "core/library/musicbrainz.hpp"
+#include "core/library/work_edits.hpp"
 #include "core/text.hpp"
 #include "library_util.hpp"
 
@@ -27,6 +32,7 @@ namespace mp::app {
 
 namespace library = core::library;
 namespace mb = core::library::musicbrainz;
+namespace dg = core::library::discogs;
 
 namespace {
 
@@ -47,6 +53,7 @@ QString fieldLabel(const std::string& field) {
     if (field == "composer") return QObject::tr("Composer");
     if (field == "disc_no") return QObject::tr("Disc");
     if (field == "track_no") return QObject::tr("Track");
+    if (field == "credits") return QObject::tr("Performers");
     return fromUtf8(field);
 }
 
@@ -86,7 +93,8 @@ bool allowedCoverHost(const QUrl& url) {
     }
     const QString host = url.host().toLower();
     return host == QLatin1String("coverartarchive.org") || host.endsWith(QLatin1String(".coverartarchive.org")) ||
-           host == QLatin1String("archive.org") || host.endsWith(QLatin1String(".archive.org"));
+           host == QLatin1String("archive.org") || host.endsWith(QLatin1String(".archive.org")) ||
+           host == QLatin1String("i.discogs.com") || host == QLatin1String("img.discogs.com");
 }
 
 QString https(QString url) {
@@ -320,7 +328,7 @@ bool LibraryController::revertTrackCorrections(qlonglong trackId) {
 
 // ---- MusicBrainz ----------------------------------------------------------------------------------------------------
 
-void LibraryController::searchReleases(qlonglong albumId, const QString& albumTitle, const QString& artist) {
+void LibraryController::searchReleases(qlonglong albumId, const QString& albumTitle, const QString& artist, const QString& source) {
     const int token = ++searchToken_;
     if (!library_ || !online_) {
         emit releasesFound(albumId, {}, tr("The library is not available."));
@@ -330,15 +338,29 @@ void LibraryController::searchReleases(qlonglong albumId, const QString& albumTi
         emit releasesFound(albumId, {}, tr("Type an album title to search for."));
         return;
     }
-    runReleaseSearch(albumId, albumTitle, artist, token);
+    const bool discogs = source == QLatin1String("discogs");
+    if (discogs && discogsToken().isEmpty()) {
+        emit releasesFound(albumId, {}, tr("Paste your Discogs token first (discogs.com → Settings → Developers)."));
+        return;
+    }
+    runReleaseSearch(albumId, albumTitle, artist, discogs ? QStringLiteral("discogs") : QStringLiteral("musicbrainz"), token);
 }
 
 // One search; when title + artist find nothing, the title alone is tried once (the artist may be credited differently).
-void LibraryController::runReleaseSearch(qlonglong albumId, const QString& albumTitle, const QString& artist, int token) {
-    const std::string query = mb::searchQuery(utf8(albumTitle), utf8(artist));
-    const QUrl url(QStringLiteral("https://musicbrainz.org") + QString::fromStdString(mb::searchPath(query, 15)));
+void LibraryController::runReleaseSearch(qlonglong albumId, const QString& albumTitle, const QString& artist, const QString& source,
+                                         int token) {
+    const bool discogs = source == QLatin1String("discogs");
+    QUrl url;
+    OnlineClient::Headers headers;
+    if (discogs) {
+        url = QUrl(QString::fromLatin1(dg::kHost) + QString::fromStdString(dg::searchPath(utf8(albumTitle), utf8(artist), 15)));
+        headers = discogsHeaders();
+    } else {
+        const std::string query = mb::searchQuery(utf8(albumTitle), utf8(artist));
+        url = QUrl(QStringLiteral("https://musicbrainz.org") + QString::fromStdString(mb::searchPath(query, 15)));
+    }
     busy(+1);
-    online_->getJson(QStringLiteral("musicbrainz"), url, kSearchTtl, [this, token, albumId, albumTitle, artist](const OnlineClient::Reply& reply) {
+    online_->getJson(source, url, kSearchTtl, [this, token, albumId, albumTitle, artist, source, discogs](const OnlineClient::Reply& reply) {
         busy(-1);
         if (token != searchToken_) {
             return;  // the dialog asked again (or closed) meanwhile
@@ -348,9 +370,9 @@ void LibraryController::runReleaseSearch(qlonglong albumId, const QString& album
             return;
         }
         try {
-            auto hits = mb::parseSearch(reply.body.toStdString());
+            auto hits = discogs ? dg::parseSearch(reply.body.toStdString()) : mb::parseSearch(reply.body.toStdString());
             if (hits.empty() && !artist.trimmed().isEmpty()) {
-                runReleaseSearch(albumId, albumTitle, QString(), token);
+                runReleaseSearch(albumId, albumTitle, QString(), source, token);
                 return;
             }
             const library::LibraryAlbum album = library::loadAlbum(library_->db(), albumId);
@@ -364,6 +386,7 @@ void LibraryController::runReleaseSearch(qlonglong albumId, const QString& album
             bool first = true;
             for (const auto& [rank, r] : ranked) {
                 out << map({{"id", fromUtf8(r.id)},
+                            {"source", source},
                             {"title", fromUtf8(r.title)},
                             {"artist", fromUtf8(r.artist)},
                             {"year", r.year},
@@ -372,29 +395,39 @@ void LibraryController::runReleaseSearch(qlonglong albumId, const QString& album
                             {"format", fromUtf8(r.format)},
                             {"trackCount", r.trackCount},
                             {"match", static_cast<int>(std::lround(std::min(1.0, rank) * 100))},
-                            {"best", first && rank >= 0.75}});
+                            // Discogs gives no track count in a search: its "best" needs a little less.
+                            {"best", first && rank >= (discogs ? 0.65 : 0.75)}});
                 first = false;
             }
-            emit releasesFound(albumId, out, out.isEmpty() ? tr("MusicBrainz found nothing. Try fewer or different words, or leave the artist empty.") : QString());
+            const QString none = discogs ? tr("Discogs found nothing. Try fewer or different words, or leave the artist empty.")
+                                         : tr("MusicBrainz found nothing. Try fewer or different words, or leave the artist empty.");
+            emit releasesFound(albumId, out, out.isEmpty() ? none : QString());
         } catch (const std::exception& e) {
             emit releasesFound(albumId, {}, QString::fromUtf8(e.what()));
         }
-    });
+    }, headers);
 }
 
-void LibraryController::previewRelease(qlonglong albumId, const QString& releaseId) {
+void LibraryController::previewRelease(qlonglong albumId, const QString& releaseId, const QString& source) {
     const int token = ++searchToken_;
     if (!library_ || !online_) {
         emit releasePreview(albumId, {}, tr("The library is not available."));
         return;
     }
-    if (!mb::isMbid(utf8(releaseId))) {
-        emit releasePreview(albumId, {}, tr("That is not a MusicBrainz release."));
+    const bool discogs = source == QLatin1String("discogs");
+    if (discogs ? !dg::isReleaseId(utf8(releaseId)) : !mb::isMbid(utf8(releaseId))) {
+        emit releasePreview(albumId, {}, discogs ? tr("That is not a Discogs release.") : tr("That is not a MusicBrainz release."));
         return;
     }
-    const QUrl url(QStringLiteral("https://musicbrainz.org") + QString::fromStdString(mb::releasePath(utf8(releaseId))));
+    if (discogs && discogsToken().isEmpty()) {
+        emit releasePreview(albumId, {}, tr("Paste your Discogs token first (discogs.com → Settings → Developers)."));
+        return;
+    }
+    const QUrl url = discogs ? QUrl(QString::fromLatin1(dg::kHost) + QString::fromStdString(dg::releasePath(utf8(releaseId))))
+                             : QUrl(QStringLiteral("https://musicbrainz.org") + QString::fromStdString(mb::releasePath(utf8(releaseId))));
     busy(+1);
-    online_->getJson(QStringLiteral("musicbrainz"), url, kReleaseTtl, [this, token, albumId](const OnlineClient::Reply& reply) {
+    online_->getJson(discogs ? QStringLiteral("discogs") : QStringLiteral("musicbrainz"), url, kReleaseTtl,
+                     [this, token, albumId, discogs](const OnlineClient::Reply& reply) {
         busy(-1);
         if (token != searchToken_) {
             return;
@@ -404,9 +437,10 @@ void LibraryController::previewRelease(qlonglong albumId, const QString& release
             return;
         }
         try {
-            auto release = mb::parseRelease(reply.body.toStdString());
+            auto release = discogs ? dg::parseRelease(reply.body.toStdString()) : mb::parseRelease(reply.body.toStdString());
             if (!release || release->tracks.empty()) {
-                emit releasePreview(albumId, {}, tr("MusicBrainz sent no track list for that release."));
+                emit releasePreview(albumId, {}, discogs ? tr("Discogs sent no track list for that release.")
+                                                         : tr("MusicBrainz sent no track list for that release."));
                 return;
             }
             FixSession session;
@@ -453,6 +487,7 @@ void LibraryController::previewRelease(qlonglong albumId, const QString& release
                              {"label", fieldLabel(row.field)},
                              {"current", fromUtf8(row.current)},
                              {"proposed", fromUtf8(row.proposed)},
+                             {"fromPerformers", row.fromPerformers},
                              {"selected", row.selected}});
             }
             QVariantList unmatched;
@@ -461,7 +496,9 @@ void LibraryController::previewRelease(qlonglong albumId, const QString& release
                     unmatched << map({{"id", static_cast<qlonglong>(id)}, {"title", fromUtf8(it->second->title)}});
                 }
             }
+            const QString cover = discogs ? https(fromUtf8(session.release.coverUrl)) : fromUtf8(mb::coverFrontUrl(session.release.id, 500));
             const QVariantMap preview = map({{"releaseId", fromUtf8(session.release.id)},
+                                             {"source", discogs ? QStringLiteral("discogs") : QStringLiteral("musicbrainz")},
                                              {"title", fromUtf8(session.release.title)},
                                              {"artist", fromUtf8(session.release.artist)},
                                              {"year", session.release.year},
@@ -471,7 +508,7 @@ void LibraryController::previewRelease(qlonglong albumId, const QString& release
                                              {"rows", rows},
                                              {"unmatched", unmatched},
                                              {"unmatchedRelease", session.diff.unmatchedReleaseTracks},
-                                             {"coverUrl", fromUtf8(mb::coverFrontUrl(session.release.id, 500))}});
+                                             {"coverUrl", cover}});
             fix_ = std::move(session);
             emit releasePreview(albumId, preview, QString());
         } catch (const std::exception& e) {
@@ -489,34 +526,90 @@ QVariantMap LibraryController::applyRelease(qlonglong albumId, const QVariantLis
     }
     try {
         std::vector<int> selected;
+        bool creditsChosen = false;
+        std::set<std::string> artistTexts;  // artist values applied: their split rules come along (D79)
         for (const QVariant& v : rowIndexes) {
-            selected.push_back(v.toInt());
+            const int i = v.toInt();
+            selected.push_back(i);
+            if (i >= 0 && i < static_cast<int>(fix_.diff.rows.size())) {
+                const auto& row = fix_.diff.rows[static_cast<std::size_t>(i)];
+                if (row.field == "credits") creditsChosen = true;
+                if (row.field == "artist" || row.field == "album_artist") artistTexts.insert(core::normalizeText(row.proposed));
+            }
         }
-        const std::string releaseId = fix_.release.id;
-        const auto changes = library::toChanges(fix_.album, fix_.diff, selected);
-        const auto out = overridesStore_->apply(changes, "musicbrainz", releaseId);
+        // The session is invalid after this call; keep what the steps below need.
+        const library::Release release = fix_.release;
+        const library::LibraryAlbum before = fix_.album;
+        const library::Alignment alignment = fix_.alignment;
+        const std::string source = release.source.empty() ? std::string("musicbrainz") : release.source;
+        const std::string releaseId = release.id;
+        const auto changes = library::toChanges(before, fix_.diff, selected);
+        fix_.valid = false;  // the album is different now
+
+        // Artist rules first: they are read when the albums are made again below.
+        for (const auto& split : library::artistSplits(release)) {
+            if (artistTexts.count(core::normalizeText(split.text)) > 0) {
+                library::setArtistSplit(library_->db(), split.text, split.parts, source);
+            }
+        }
+        auto out = overridesStore_->apply(changes, source, releaseId);
+        int creditTracks = 0;
+        if (creditsChosen) {
+            std::vector<std::pair<std::int64_t, std::vector<library::ReleaseCredit>>> credits;
+            for (auto& c : library::creditChanges(before, release, alignment)) credits.emplace_back(c.trackId, std::move(c.credits));
+            creditTracks = overridesStore_->applyCredits(credits, source, releaseId);
+            out.written += creditTracks;
+        }
         if (out.written + out.removed > 0) {
             dataChanged();
         }
-        fix_.valid = false;  // the album is different now
         QVariantMap result = editResult(out, albumId, tr("Applied."));
         qlonglong newAlbum = result.value(QStringLiteral("albumId")).toLongLong();
-        if (newAlbum == 0 && !changes.empty()) {
+        if (newAlbum == 0 && !before.tracks.empty()) {
             auto s = library_->db().prepare("SELECT album_id FROM tracks WHERE id = ?1");
-            s.bind(1, static_cast<std::int64_t>(changes.front().trackId));
+            s.bind(1, static_cast<std::int64_t>(before.tracks.front().id));
             if (s.step()) {
                 newAlbum = s.getInt(0);
                 result.insert(QStringLiteral("albumId"), newAlbum);
             }
         }
         if (withCover && newAlbum > 0) {
-            setAlbumCoverFromUrl(newAlbum, QString::fromStdString(mb::coverFrontUrl(releaseId, 1200)));
+            const QString cover = source == "discogs" ? https(fromUtf8(release.coverUrl)) : QString::fromStdString(mb::coverFrontUrl(releaseId, 1200));
+            if (!cover.isEmpty()) setAlbumCoverFromUrl(newAlbum, cover);
+        }
+        // MusicBrainz knows which work each recording is: remember it, and look up the collections (D81).
+        if (source == "musicbrainz" && newAlbum > 0) {
+            linkWorksFromRelease(newAlbum, release);
         }
         return result;
     } catch (const std::exception& e) {
         setError(QString::fromUtf8(e.what()));
         return map({{"ok", false}, {"message", QString::fromUtf8(e.what())}, {"albumId", albumId}});
     }
+}
+
+// ---- Discogs token ---------------------------------------------------------------------------------------------------
+
+QString LibraryController::discogsToken() const {
+    return QSettings().value(QStringLiteral("metadata/discogsToken")).toString().trimmed();
+}
+
+OnlineClient::Headers LibraryController::discogsHeaders() const {
+    return {{QByteArrayLiteral("Authorization"), QByteArrayLiteral("Discogs token=") + discogsToken().toUtf8()}};
+}
+
+void LibraryController::setDiscogsToken(const QString& token) {
+    QString clean = token.trimmed();
+    // A token is letters and digits; anything else (spaces, a pasted "token=" prefix) is not sent.
+    if (clean.startsWith(QLatin1String("token="), Qt::CaseInsensitive)) clean = clean.mid(6);
+    clean.remove(QRegularExpression(QStringLiteral("[^A-Za-z0-9]")));
+    QSettings settings;
+    if (clean.isEmpty()) {
+        settings.remove(QStringLiteral("metadata/discogsToken"));
+    } else {
+        settings.setValue(QStringLiteral("metadata/discogsToken"), clean);
+    }
+    emit discogsChanged();
 }
 
 // ---- tags ---------------------------------------------------------------------------------------------------------------
@@ -595,6 +688,12 @@ bool LibraryController::removeUserTag(qlonglong albumId, const QString& tag) {
 
 // Checks that the bytes are a picture, copies them to covers/<hash>.<ext> and makes them the album's cover.
 QVariantMap LibraryController::storeCover(qlonglong albumId, const QByteArray& bytes, const char* source) {
+    return storeImage("album", albumId, bytes, source);
+}
+
+// Checks that the bytes are a picture, copies them to covers/<hash>.<ext> and records them for an album or an artist.
+QVariantMap LibraryController::storeImage(const char* kind, qlonglong refId, const QByteArray& bytes, const char* source) {
+    const bool album = std::string_view(kind) == "album";
     if (bytes.isEmpty() || bytes.size() > kMaxCoverBytes) {
         return map({{"ok", false}, {"message", tr("That file is empty or too large for a cover (25 MB at most).")}});
     }
@@ -618,12 +717,12 @@ QVariantMap LibraryController::storeCover(qlonglong albumId, const QByteArray& b
         }
     }
     auto s = library_->db().prepare(
-        "INSERT INTO image_overrides(kind, ref_id, image_hash, source, updated_at) VALUES ('album', ?1, ?2, ?3, ?4) "
+        "INSERT INTO image_overrides(kind, ref_id, image_hash, source, updated_at) VALUES (?5, ?1, ?2, ?3, ?4) "
         "ON CONFLICT(kind, ref_id) DO UPDATE SET image_hash = excluded.image_hash, source = excluded.source, updated_at = excluded.updated_at");
-    s.bind(1, static_cast<std::int64_t>(albumId)).bind(2, hash).bind(3, source).bind(4, QDateTime::currentSecsSinceEpoch());
+    s.bind(1, static_cast<std::int64_t>(refId)).bind(2, hash).bind(3, source).bind(4, QDateTime::currentSecsSinceEpoch()).bind(5, kind);
     s.run();
     dataChanged();
-    return map({{"ok", true}, {"message", tr("Cover changed.")}});
+    return map({{"ok", true}, {"message", album ? tr("Cover changed.") : tr("Photo changed.")}, {"hash", fromUtf8(hash)}});
 }
 
 QVariantMap LibraryController::setAlbumCoverFromFile(qlonglong albumId, const QUrl& file) {

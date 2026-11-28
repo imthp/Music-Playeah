@@ -142,6 +142,45 @@ OverrideOutcome Overrides::apply(const std::vector<OverrideChange>& changes, std
     return out;
 }
 
+int Overrides::applyCredits(const std::vector<std::pair<std::int64_t, std::vector<ReleaseCredit>>>& credits,
+                            std::string_view source, std::string_view sourceId) {
+    int changed = 0;
+    {
+        Transaction tx(db_);
+        Statement exists = db_.prepare("SELECT 1 FROM tracks WHERE id = ?1");
+        Statement drop = db_.prepare("DELETE FROM credit_overrides WHERE track_id = ?1");
+        Statement put = db_.prepare(
+            "INSERT INTO credit_overrides(track_id, position, role, name, instrument, source, source_id, updated_at) "
+            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)");
+        const std::int64_t now = nowSeconds();
+        for (const auto& [trackId, list] : credits) {
+            exists.bind(1, trackId);
+            const bool found = exists.step();
+            exists.reset();
+            if (!found) continue;
+            drop.bind(1, trackId);
+            drop.run();
+            int position = 0;
+            for (const ReleaseCredit& c : list) {
+                const std::string name = trimText(c.name);
+                if (name.empty()) continue;
+                const std::string role = c.role == "conductor" || c.role == "ensemble" ? c.role : std::string("performer");
+                put.bind(1, trackId).bind(2, position++).bind(3, role).bind(4, name).bind(5, trimText(c.instrument)).bind(6, source);
+                sourceId.empty() ? put.bind(7, nullptr) : put.bind(7, sourceId);
+                put.bind(8, now);
+                put.run();
+            }
+            markDirty(db_, trackId);
+            ++changed;
+        }
+        tx.commit();
+    }
+    if (changed > 0) {
+        settle();
+    }
+    return changed;
+}
+
 int Overrides::revertField(std::int64_t trackId, std::string_view field) {
     int removed = 0;
     {
@@ -169,6 +208,10 @@ int Overrides::revertTrack(std::int64_t trackId) {
         drop.bind(1, trackId);
         drop.run();
         removed = db_.changes();
+        Statement dropCredits = db_.prepare("DELETE FROM credit_overrides WHERE track_id = ?1");
+        dropCredits.bind(1, trackId);
+        dropCredits.run();
+        removed += db_.changes();
         if (removed > 0) {
             markDirty(db_, trackId);
         }
@@ -186,13 +229,18 @@ int Overrides::revertAlbum(std::int64_t albumId) {
         Transaction tx(db_);
         // Dirty first: once the overrides are gone, the tracks that had one can no longer be told apart.
         Statement dirty = db_.prepare(
-            "UPDATE tracks SET resolved = 0, works_done = 0 WHERE album_id = ?1 AND id IN (SELECT track_id FROM tag_overrides)");
+            "UPDATE tracks SET resolved = 0, works_done = 0 WHERE album_id = ?1 AND (id IN (SELECT track_id FROM tag_overrides) "
+            "OR id IN (SELECT track_id FROM credit_overrides))");
         dirty.bind(1, albumId);
         dirty.run();
         Statement drop = db_.prepare("DELETE FROM tag_overrides WHERE track_id IN (SELECT id FROM tracks WHERE album_id = ?1)");
         drop.bind(1, albumId);
         drop.run();
         removed = db_.changes();
+        Statement dropCredits = db_.prepare("DELETE FROM credit_overrides WHERE track_id IN (SELECT id FROM tracks WHERE album_id = ?1)");
+        dropCredits.bind(1, albumId);
+        dropCredits.run();
+        removed += db_.changes();
         tx.commit();
     }
     if (removed > 0) {
@@ -236,6 +284,9 @@ AlbumCorrections Overrides::album(std::int64_t albumId) {
         a.correctedTracks = static_cast<int>(s.getInt(0));
         a.corrections = static_cast<int>(s.getInt(1));
     }
+    a.corrections += static_cast<int>(db_.scalarInt(
+        "SELECT COUNT(DISTINCT o.track_id) FROM credit_overrides o JOIN tracks t ON t.id = o.track_id WHERE t.album_id = " +
+        std::to_string(albumId)));
     Statement src = db_.prepare(
         "SELECT o.source, o.source_id FROM tag_overrides o JOIN tracks t ON t.id = o.track_id "
         "WHERE t.album_id = ?1 AND o.source_id IS NOT NULL AND o.source_id <> '' ORDER BY o.updated_at DESC LIMIT 1");

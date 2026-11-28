@@ -4,7 +4,8 @@ import QtQuick.Dialogs
 import MusicPlayeah
 
 // Application shell (milestone 4): sidebar | page, player bar below.
-// Pages built so far: Albums, Album, Artist, Composer, Work, Liked, Search, Playlist (M5), History & Stats (M6). The queue is a panel on the right (QueuePanel). Settings shows the milestone 3a library page (watched folders, scanning) until M10.
+// Pages built so far: Albums, Album, Artist, Composer, Work, Liked, Search, Playlist (M5), History & Stats (M6); M7b adds the
+// metadata dialogs (works by hand, composer suggestions, artist photos). The queue is a panel on the right (QueuePanel). Settings shows the milestone 3a library page (watched folders, scanning) until M10.
 // Pages not built yet show a placeholder. Keys: Space play/pause · M mute · Left/Right seek 5 s · Ctrl+Left/Right previous/next · Ctrl+K search.
 Window {
     id: root
@@ -155,7 +156,8 @@ Window {
     // The track menu has its own Esc (TrackMenu.qml); two enabled shortcuts on one key would be ambiguous.
     Shortcut {
         sequence: "Esc"
-        enabled: !trackMenu.visible && !albumPage.modalOpen && (root.nowPlayingOpen || root.queueOpen || root.page === "album" || root.page === "person" || root.page === "search" || root.page === "work")
+        enabled: !trackMenu.visible && !albumPage.modalOpen && !workPage.modalOpen && !artistPage.modalOpen && !composerPage.modalOpen
+                 && !composerDialog.visible && (root.nowPlayingOpen || root.queueOpen || root.page === "album" || root.page === "person" || root.page === "search" || root.page === "work")
         // The queue first (it may be over Now Playing), then Now Playing, then the page's Back.
         onActivated: root.queueOpen ? root.queueOpen = false : root.nowPlayingOpen ? root.nowPlayingOpen = false : root.back()
     }
@@ -211,15 +213,18 @@ Window {
                     onAlbumReplaced: (newId) => root.albumId = newId
                 }
                 ArtistPage {
+                    id: artistPage
                     anchors.fill: parent
                     visible: root.page === "person" && root.personKind === "artist"
                     name: root.artistName
                     backLabel: root.backLabel
                     onBack: root.back()
                     onAlbumClicked: (album) => root.openAlbum(album.id)
+                    onArtistClicked: (name) => root.openPerson("artist", name)
                     onSearchRequested: (text) => root.openSearch(text)
                 }
                 ComposerPage {
+                    id: composerPage
                     anchors.fill: parent
                     visible: root.page === "person" && root.personKind === "composer"
                     focusWorkId: root.focusWorkId
@@ -241,6 +246,8 @@ Window {
                     onArtistClicked: (name) => root.openPerson("artist", name)
                     onComposerClicked: (name) => root.openPerson("composer", name)
                     onSearchRequested: (text) => root.openSearch(text)
+                    // M7b: after a merge or split the work may be another one (or none: go back).
+                    onWorkReplaced: (id) => { if (id) root.workPageId = id; else root.back(); }
                 }
                 PlaylistPage {
                     id: playlistPage
@@ -287,6 +294,7 @@ Window {
                 LibraryTest {
                     anchors { fill: parent; margins: 24 }
                     visible: root.page === "settings"
+                    onReviewComposersRequested: composerDialog.openAll()
                 }
                 Text {
                     anchors.centerIn: parent
@@ -378,6 +386,13 @@ Window {
         defaultSuffix: "m3u8"
         nameFilters: ["M3U8 playlist (*.m3u8)", "M3U playlist (*.m3u)"]
         onAccepted: TrackActions.toast(Library.exportPlaylist(exportId, selectedFile).message)
+    }
+
+    // "Suggest composers…" from Settings (M7b): every album whose works have no composer.
+    ComposerDialog {
+        id: composerDialog
+        anchors.fill: parent
+        z: 800
     }
 
     // Track / album / work menu (right-click or "more") and its toast (M5). Opens where the last press was.

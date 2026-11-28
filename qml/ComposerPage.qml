@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Dialogs
 import MusicPlayeah
 import "Format.js" as Format
 
@@ -7,6 +8,8 @@ import "Format.js" as Format
 // opens to every recording you own (cover, performer, album, year, length, play).
 // One virtualized list of rows: family headings, work rows, and the recordings of the work that is open.
 // A composer without detected works shows their albums instead.
+// M7b: a photo the user chooses (click the picture), and "Find collections" asks MusicBrainz which sets the works belong to
+// ("The Four Seasons"), which then group them (D81).
 Item {
     id: page
     property string name: ""
@@ -16,6 +19,7 @@ Item {
     signal albumClicked(var album)
     signal artistClicked(string name)
     signal searchRequested(string text)
+    readonly property bool modalOpen: photoMenu.visible
 
     property var person: ({})
     property var families: []            // from Library.composerWorks()
@@ -188,7 +192,23 @@ Item {
             Row {
                 id: headRow
                 spacing: 28
-                Avatar { diameter: 116; name: page.person.name || page.name }
+                Avatar {
+                    id: avatar
+                    diameter: 116
+                    name: page.person.name || page.name
+                    photoHash: page.person.photoHash || ""
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: (page.person.id || 0) > 0
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            const p = avatar.mapToItem(page, 0, avatar.height + 6);
+                            photoMenu.openAt(p.x, p.y, (page.person.photoHash || "").length > 0
+                                ? [{ key: "choose", label: "Choose another photo…", icon: "image" }, { key: "remove", label: "Remove the photo", icon: "undo" }]
+                                : [{ key: "choose", label: "Choose a photo…", icon: "image" }]);
+                        }
+                    }
+                }
                 Column {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 8
@@ -221,6 +241,18 @@ Item {
                             iconColor: like.liked ? Theme.accent : Theme.textPrimary
                             onClicked: like.toggle()
                         }
+                        PillButton {
+                            text: Library.collectionsBusy ? "Stop" : "Find collections"
+                            icon: Library.collectionsBusy ? "close" : "search"
+                            enabledAction: page.allWorkIds.length > 0 || Library.collectionsBusy
+                            onClicked: Library.collectionsBusy ? Library.cancelCollections() : Library.findCollections(page.allWorkIds)
+                        }
+                    }
+                    Text {
+                        visible: Library.collectionsBusy
+                        text: Library.collectionsText
+                        color: Theme.textTertiary
+                        font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
                     }
                 }
             }
@@ -434,4 +466,30 @@ Item {
     }
     SmoothScroll { anchors.fill: list; flickable: list }
     VScrollBar { flickable: list; anchors { right: parent.right; rightMargin: 6; top: list.top; bottom: list.bottom } }
+
+    // ---------------------------------------------------------------- photo, collections (M7b)
+    readonly property var allWorkIds: {
+        const out = [];
+        for (const f of families) for (const w of f.works) out.push(w.id);
+        return out;
+    }
+    Connections {
+        target: Library
+        function onCollectionsFinished(found, message) { if (page.visible) TrackActions.toast(message); }
+    }
+    ActionMenu {
+        id: photoMenu
+        anchors.fill: parent
+        onTriggered: (key) => {
+            if (key === "choose") photoPicker.open();
+            else if (key === "remove" && Library.clearArtistPhoto(page.person.id || 0)) TrackActions.toast("Photo removed");
+        }
+    }
+    FileDialog {
+        id: photoPicker
+        title: "Choose a photo"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["Pictures (*.jpg *.jpeg *.png *.webp *.bmp)", "All files (*)"]
+        onAccepted: TrackActions.toast(Library.setArtistPhotoFromFile(page.person.id || 0, selectedFile).message)
+    }
 }

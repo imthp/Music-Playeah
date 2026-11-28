@@ -68,7 +68,7 @@ else()
 endif()
 
 # ---- nlohmann/json (MusicBrainz answers, milestone 7) ----
-# vcpkg: "nlohmann-json" exports nlohmann_json::nlohmann_json. Header-only, used only inside library/musicbrainz.cpp.
+# vcpkg: "nlohmann-json" exports nlohmann_json::nlohmann_json. Header-only, used only inside library/musicbrainz.cpp and library/discogs.cpp.
 find_package(nlohmann_json CONFIG REQUIRED)
 
 # ---- core library ----
@@ -97,8 +97,14 @@ add_library(mp_core STATIC
   playback/play_tracker.hpp
   library/art.cpp
   library/art.hpp
+  library/artist_split.cpp
+  library/artist_split.hpp
+  library/composer_suggest.cpp
+  library/composer_suggest.hpp
   library/database.cpp
   library/database.hpp
+  library/discogs.cpp
+  library/discogs.hpp
   library/schema.cpp
   library/tag_reader.cpp
   library/tag_reader.hpp
@@ -133,6 +139,8 @@ add_library(mp_core STATIC
   library/work_identity.hpp
   library/work_parser.cpp
   library/work_parser.hpp
+  library/work_edits.cpp
+  library/work_edits.hpp
   library/work_tree.cpp
   library/work_tree.hpp
   library/works.cpp

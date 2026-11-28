@@ -1,10 +1,13 @@
 import QtQuick
+import QtQuick.Dialogs
 import MusicPlayeah
 import "Format.js" as Format
 
 // Artist page (M4-Artist, SPEC §8c): header (avatar, counts, Play / Shuffle / heart), the artist's top tracks,
-// the albums they lead, and the albums they appear on. Everything comes from the library, offline; photo and bio
-// arrive with milestone 9. One virtualized list: heading rows, track rows, and album rows of `cols` cards.
+// the albums they lead, and the albums they appear on. Everything comes from the library, offline; bios arrive with
+// milestone 9. One virtualized list: heading rows, track rows, and album rows of `cols` cards.
+// M7b: a photo the user chooses (click the picture), and for a tag that names several people ("Lorn, Dolor", D79) links to
+// each of them.
 Item {
     id: page
     property string name: ""
@@ -12,6 +15,8 @@ Item {
     signal back()
     signal albumClicked(var album)
     signal searchRequested(string text)
+    signal artistClicked(string name)
+    readonly property bool modalOpen: photoMenu.visible
 
     property var person: ({})
     property var tracks: []
@@ -121,7 +126,23 @@ Item {
                 id: headRow
                 y: 8
                 spacing: 28
-                Avatar { diameter: 132; name: page.name }
+                Avatar {
+                    id: avatar
+                    diameter: 132
+                    name: page.name
+                    photoHash: page.person.photoHash || ""
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: (page.person.id || 0) > 0
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            const p = avatar.mapToItem(page, 0, avatar.height + 6);
+                            photoMenu.openAt(p.x, p.y, (page.person.photoHash || "").length > 0
+                                ? [{ key: "choose", label: "Choose another photo…", icon: "image" }, { key: "remove", label: "Remove the photo", icon: "undo" }]
+                                : [{ key: "choose", label: "Choose a photo…", icon: "image" }]);
+                        }
+                    }
+                }
                 Column {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 8
@@ -141,6 +162,22 @@ Item {
                         text: (page.person.id || 0) ? page.subtitle : "Nothing in your library is tagged with this name."
                         color: Theme.textSecondary
                         font { family: Theme.fontUi; pixelSize: Theme.sizeBody }
+                    }
+                    // "Lorn, Dolor": each person of the tag has a page of their own (D79).
+                    Row {
+                        visible: (page.person.parts || []).length > 1
+                        spacing: 6
+                        Text { text: "Each on their own:"; color: Theme.textTertiary; font { family: Theme.fontUi; pixelSize: Theme.sizeBody - 1 } }
+                        Repeater {
+                            model: page.person.parts || []
+                            delegate: LinkText {
+                                required property string modelData
+                                required property int index
+                                size: Theme.sizeBody - 1
+                                text: modelData + (index < (page.person.parts || []).length - 1 ? " ·" : "")
+                                onClicked: page.artistClicked(modelData)
+                            }
+                        }
                     }
                     Row {
                         topPadding: 4
@@ -226,4 +263,21 @@ Item {
     }
     SmoothScroll { anchors.fill: list; flickable: list }
     VScrollBar { flickable: list; anchors { right: parent.right; rightMargin: 6; top: list.top; bottom: list.bottom } }
+
+    // ---------------------------------------------------------------- photo (M7b, D25)
+    ActionMenu {
+        id: photoMenu
+        anchors.fill: parent
+        onTriggered: (key) => {
+            if (key === "choose") photoPicker.open();
+            else if (key === "remove" && Library.clearArtistPhoto(page.person.id || 0)) TrackActions.toast("Photo removed");
+        }
+    }
+    FileDialog {
+        id: photoPicker
+        title: "Choose a photo"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["Pictures (*.jpg *.jpeg *.png *.webp *.bmp)", "All files (*)"]
+        onAccepted: TrackActions.toast(Library.setArtistPhotoFromFile(page.person.id || 0, selectedFile).message)
+    }
 }

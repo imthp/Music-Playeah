@@ -2,9 +2,10 @@ import QtQuick
 import MusicPlayeah
 import "Format.js" as Format
 
-// "Fix metadata" for one album (M7a, SPEC §7): find the release on MusicBrainz and apply what it says, edit the tags by
-// hand, or manage the album's own tags. Corrections are stored in the database; the files are never touched (D18).
-// Open it with openFor(albumId, "find" | "edit" | "tags"). If the album's name changes so much that it merges into another
+// "Fix metadata" for one album (M7a, SPEC §7): find the release on MusicBrainz (or Discogs, M7b) and apply what it says,
+// edit the tags by hand, say who the artists in a tag are (M7b), or manage the album's own tags. Corrections are stored in
+// the database; the files are never touched (D18).
+// Open it with openFor(albumId, "find" | "edit" | "artists" | "tags"). If the album's name changes so much that it merges into another
 // album, albumReplaced(newId) tells the page which album to show.
 ModalFrame {
     id: dlg
@@ -16,6 +17,8 @@ ModalFrame {
     property bool noteIsError: false
 
     // find
+    property string source: "musicbrainz"   // or "discogs" (M7b, not tested against the real service)
+    readonly property string sourceName: source === "discogs" ? "Discogs" : "MusicBrainz"
     property string searchAlbum: ""
     property string searchArtist: ""
     property var results: []
@@ -37,6 +40,10 @@ ModalFrame {
     // edit
     property var fields: ({})
     property var editRows: []
+
+    // artists (M7b)
+    property var artistRows: []      // [{text, parts, rule}]
+    property string editingArtist: ""
 
     // tags
     property var myTags: []
@@ -66,6 +73,7 @@ ModalFrame {
         refreshCorrections();
         loadEdit();
         loadTags();
+        loadArtists();
         tab = whichTab || "find";
         visible = true;
         if (tab === "find") search();
@@ -77,14 +85,15 @@ ModalFrame {
         if (searchAlbum.trim().length === 0) { setNote("Type an album title to search for.", true); return; }
         preview = null;
         results = [];
+        if (source === "discogs" && !Library.discogsTokenSet) { setNote("Paste your Discogs token below first.", true); return; }
         searching = true;
-        setNote("Searching MusicBrainz…", false);
-        Library.searchReleases(albumId, searchAlbum, searchArtist);
+        setNote("Searching " + sourceName + "…", false);
+        Library.searchReleases(albumId, searchAlbum, searchArtist, source);
     }
     function pick(releaseId) {
         searching = true;
         setNote("Loading the release…", false);
-        Library.previewRelease(albumId, releaseId);
+        Library.previewRelease(albumId, releaseId, source);
     }
     function toggleRow(index) {
         const c = Object.assign({}, checked);
@@ -190,6 +199,16 @@ ModalFrame {
     }
     function removeTag(t) { if (Library.removeUserTag(albumId, t)) loadTags(); }
 
+    // ---------------------------------------------------------------- artists (M7b, D79)
+    function loadArtists() { artistRows = Library.albumArtistSplits(albumId); editingArtist = ""; }
+    function setParts(text, parts) {
+        if (Library.setArtistParts(text, parts)) {
+            TrackActions.toast(parts.length === 0 ? "Back to automatic" : parts.length === 1 ? "Kept as one artist" : "Split into " + parts.length + " artists");
+            loadArtists();
+        }
+    }
+    function partsOf(typed) { return typed.split(";").map(p => p.trim()).filter(p => p.length > 0); }
+
     // ---------------------------------------------------------------- pieces
     component Check: Item {
         id: cb
@@ -286,12 +305,14 @@ ModalFrame {
             spacing: 8
             Chip { text: "Find online"; selected: dlg.tab === "find"; onClicked: dlg.tab = "find" }
             Chip { text: "Edit details"; selected: dlg.tab === "edit"; onClicked: dlg.tab = "edit" }
+            Chip { text: "Artists"; selected: dlg.tab === "artists"; onClicked: { dlg.loadArtists(); dlg.tab = "artists"; } }
             Chip { text: "Tags"; selected: dlg.tab === "tags"; onClicked: dlg.tab = "tags" }
         }
         Text {
             anchors { right: parent.right; verticalCenter: parent.verticalCenter }
             visible: (dlg.corrections.corrections || 0) > 0
-            text: (dlg.corrections.corrections || 0) + " corrections" + (dlg.corrections.source === "musicbrainz" ? " · from MusicBrainz" : "")
+            text: (dlg.corrections.corrections || 0) + " corrections" + (dlg.corrections.source === "musicbrainz" ? " · from MusicBrainz"
+                                                                         : dlg.corrections.source === "discogs" ? " · from Discogs" : "")
             color: Theme.textTertiary
             font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
         }
@@ -316,9 +337,77 @@ ModalFrame {
             anchors.fill: parent
             visible: dlg.tab === "find" && dlg.preview === null
 
+            Column {
+                id: sourceBox
+                anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 28; rightMargin: 28; topMargin: 2 }
+                spacing: 6
+                Row {
+                    spacing: 8
+                    Chip { text: "MusicBrainz"; selected: dlg.source === "musicbrainz"; onClicked: { dlg.source = "musicbrainz"; dlg.results = []; dlg.setNote("", false); } }
+                    Chip { text: "Discogs"; selected: dlg.source === "discogs"; onClicked: { dlg.source = "discogs"; dlg.results = []; dlg.setNote("", false); } }
+                }
+                // Discogs could not be tried against the real service while it was built (M7b): say so, plainly.
+                Rectangle {
+                    visible: dlg.source === "discogs"
+                    width: parent.width
+                    height: visible ? untested.implicitHeight + 20 : 0
+                    radius: 10
+                    color: Theme.accentTint
+                    border { width: 1; color: Theme.accent }
+                    Text {
+                        id: untested
+                        anchors { left: parent.left; right: parent.right; leftMargin: 14; rightMargin: 14; verticalCenter: parent.verticalCenter }
+                        wrapMode: Text.WordWrap
+                        text: "Discogs support is untested: it was written from Discogs' documentation and never tried against the real service. Searches may fail, show odd results, or even crash the app. MusicBrainz is the safe choice."
+                        color: Theme.textPrimary
+                        font { family: Theme.fontUi; pixelSize: Theme.sizeMeta + 1 }
+                    }
+                }
+                Row {
+                    visible: dlg.source === "discogs"
+                    height: visible ? 44 : 0
+                    spacing: 12
+                    Rectangle {
+                        width: 360; height: 40; radius: Theme.radiusInput
+                        color: Theme.surfaceCard
+                        border { width: 1; color: tokenInput.activeFocus ? Theme.textTertiary : Theme.chipBorder }
+                        TextInput {
+                            id: tokenInput
+                            anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Theme.textPrimary
+                            echoMode: TextInput.Password
+                            selectByMouse: true
+                            clip: true
+                            font { family: Theme.fontUi; pixelSize: Theme.sizeBody }
+                            onAccepted: if (text.trim().length > 0) { Library.setDiscogsToken(text); text = ""; }
+                        }
+                        Text {
+                            anchors { fill: parent; leftMargin: 14 }
+                            verticalAlignment: Text.AlignVCenter
+                            visible: tokenInput.text.length === 0
+                            text: Library.discogsTokenSet ? "Token saved · paste another to replace it" : "Discogs personal token"
+                            color: Theme.heartIdle
+                            font { family: Theme.fontUi; pixelSize: Theme.sizeBody }
+                        }
+                    }
+                    PillButton {
+                        height: 40
+                        text: "Save token"
+                        enabledAction: tokenInput.text.trim().length > 0
+                        onClicked: { Library.setDiscogsToken(tokenInput.text); tokenInput.text = ""; }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: Library.discogsTokenSet ? "Saved" : "discogs.com → Settings → Developers"
+                        color: Theme.textTertiary
+                        font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
+                    }
+                }
+            }
             Row {
                 id: searchRow
-                anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 28; rightMargin: 28; topMargin: 4 }
+                anchors { left: parent.left; right: parent.right; top: sourceBox.bottom; leftMargin: 28; rightMargin: 28; topMargin: 4 }
                 spacing: 12
                 Field { width: (parent.width - 24 - searchButton.width) * 0.58; label: "Album"; text: dlg.searchAlbum; onTextChanged: dlg.searchAlbum = text; onAccepted: dlg.search() }
                 Field { width: (parent.width - 24 - searchButton.width) * 0.42; label: "Artist"; text: dlg.searchArtist; onTextChanged: dlg.searchArtist = text; onAccepted: dlg.search() }
@@ -401,7 +490,7 @@ ModalFrame {
                         spacing: 2
                         Text { text: dlg.preview ? dlg.preview.title + " — " + dlg.preview.artist : ""; color: Theme.textPrimary; font { family: Theme.fontUi; pixelSize: Theme.sizeBody + 1; weight: Font.DemiBold } }
                         Text {
-                            text: dlg.preview ? (dlg.preview.year > 0 ? dlg.preview.year + " · " : "") + dlg.preview.trackCount + " tracks on MusicBrainz, " + dlg.preview.libraryTracks + " in your library · " + dlg.preview.confidence + "% of the tracks line up" : ""
+                            text: dlg.preview ? (dlg.preview.year > 0 ? dlg.preview.year + " · " : "") + dlg.preview.trackCount + " tracks on " + dlg.sourceName + ", " + dlg.preview.libraryTracks + " in your library · " + dlg.preview.confidence + "% of the tracks line up" : ""
                             color: dlg.preview && dlg.preview.confidence < 40 ? Theme.accent : Theme.textTertiary
                             font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
                         }
@@ -441,7 +530,9 @@ ModalFrame {
                             spacing: 4
                             Text {
                                 width: parent.width
-                                text: line.row ? line.row.label + (line.row.track.length > 0 ? " · " + line.row.track : "") : ""
+                                text: line.row ? line.row.label + (line.row.track.length > 0 ? " · " + line.row.track : "")
+                                                 + (line.row.fromPerformers ? " · from the performers " + dlg.sourceName + " credits" : "")
+                                                 + (line.row.field === "credits" ? " · who plays what, shown as credits and instrument chips" : "") : ""
                                 elide: Text.ElideRight
                                 color: Theme.textTertiary
                                 font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
@@ -487,7 +578,7 @@ ModalFrame {
                             Text {
                                 width: parent.width
                                 horizontalAlignment: Text.AlignRight
-                                text: "MB " + (lengths.theirs > 0 ? Format.time(lengths.theirs) : "–")
+                                text: (dlg.source === "discogs" ? "Discogs " : "MB ") + (lengths.theirs > 0 ? Format.time(lengths.theirs) : "–")
                                 color: lengths.apart ? Theme.accent : Theme.textTertiary
                                 font { family: Theme.fontUi; pixelSize: Theme.sizeMeta; features: ({ "tnum": 1 }) }
                             }
@@ -594,6 +685,113 @@ ModalFrame {
                     onClicked: dlg.undoAll()
                 }
                 PillButton { anchors { right: parent.right; rightMargin: 28; verticalCenter: parent.verticalCenter } text: "Save"; primary: true; onClicked: dlg.saveEdit() }
+            }
+        }
+
+        // ============================================================ artists (M7b, D79)
+        Item {
+            anchors.fill: parent
+            visible: dlg.tab === "artists"
+            Text {
+                id: artistsIntro
+                anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 28; rightMargin: 28; topMargin: 4 }
+                wrapMode: Text.WordWrap
+                text: "When a tag names several people (\"Lorn, Dolor\"), the album also shows on each one's page. The tag itself stays as written. Separate names with \";\". This applies to every album with the same tag."
+                color: Theme.textTertiary
+                font { family: Theme.fontUi; pixelSize: Theme.sizeMeta + 1 }
+            }
+            ListView {
+                anchors { left: parent.left; right: parent.right; top: artistsIntro.bottom; bottom: parent.bottom; leftMargin: 20; rightMargin: 20; topMargin: 12; bottomMargin: 12 }
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: dlg.artistRows
+                delegate: Item {
+                    id: ar
+                    required property var modelData
+                    readonly property bool editing: dlg.editingArtist === modelData.text
+                    width: ListView.view.width
+                    height: arCol.height + 20
+                    Rectangle { anchors { fill: parent; leftMargin: 4; rightMargin: 4; topMargin: 2; bottomMargin: 2 } radius: 10; color: arMouse.containsMouse || ar.editing ? Theme.rowHover : "transparent" }
+                    MouseArea { id: arMouse; anchors.fill: parent; hoverEnabled: true; z: -1 }
+                    Column {
+                        id: arCol
+                        x: 20; y: 10
+                        width: parent.width - 40
+                        spacing: 8
+                        Row {
+                            width: parent.width
+                            spacing: 10
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: ar.modelData.text
+                                color: Theme.textPrimary
+                                font { family: Theme.fontUi; pixelSize: Theme.sizeBody + 1; weight: Font.DemiBold }
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: ar.modelData.parts.length > 1 ? "→ " + ar.modelData.parts.join("  ·  ") : "one artist"
+                                color: ar.modelData.parts.length > 1 ? Theme.textSecondary : Theme.textTertiary
+                                font { family: Theme.fontUi; pixelSize: Theme.sizeBody }
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: ar.modelData.rule === "manual" ? "· yours" : ar.modelData.rule === "musicbrainz" ? "· from MusicBrainz"
+                                    : ar.modelData.rule === "discogs" ? "· from Discogs" : ar.modelData.rule === "tag" ? "· from the file's ARTISTS tag"
+                                    : "· automatic"
+                                color: Theme.textTertiary
+                                font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
+                            }
+                        }
+                        Text {
+                            visible: ar.modelData.composerParts.length > 0
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            text: ar.modelData.composerParts.join(", ") + (ar.modelData.composerParts.length > 1 ? " are" : " is")
+                                  + " the composer here, so the album stays on the composer's page and isn't listed under "
+                                  + (ar.modelData.composerParts.length > 1 ? "them" : "that name") + " as an artist."
+                            color: Theme.textTertiary
+                            font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
+                        }
+                        Row {
+                            spacing: 8
+                            visible: !ar.editing
+                            Chip { text: "Split…"; onClicked: dlg.editingArtist = ar.modelData.text }
+                            Chip { visible: ar.modelData.parts.length > 1 || ar.modelData.rule !== ""; text: "Keep as one"; onClicked: dlg.setParts(ar.modelData.text, [ar.modelData.text]) }
+                            Chip { visible: ar.modelData.rule !== "" && ar.modelData.rule !== "tag"; text: "Automatic"; onClicked: dlg.setParts(ar.modelData.text, []) }
+                        }
+                        Row {
+                            spacing: 10
+                            visible: ar.editing
+                            Rectangle {
+                                width: Math.min(460, arCol.width - 220); height: 40; radius: Theme.radiusInput
+                                color: Theme.surfaceCard
+                                border { width: 1; color: partsInput.activeFocus ? Theme.textTertiary : Theme.chipBorder }
+                                TextInput {
+                                    id: partsInput
+                                    anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    color: Theme.textPrimary
+                                    selectByMouse: true
+                                    clip: true
+                                    font { family: Theme.fontUi; pixelSize: Theme.sizeBody }
+                                    text: ar.editing ? ar.modelData.parts.join("; ") : ""
+                                    onAccepted: dlg.setParts(ar.modelData.text, dlg.partsOf(text))
+                                }
+                            }
+                            PillButton { height: 40; text: "Save"; primary: true; onClicked: dlg.setParts(ar.modelData.text, dlg.partsOf(partsInput.text)) }
+                            PillButton { height: 40; text: "Cancel"; onClicked: dlg.editingArtist = "" }
+                        }
+                    }
+                }
+                footer: Text {
+                    width: parent ? parent.width : 0
+                    visible: dlg.artistRows.length === 0
+                    height: visible ? 60 : 0
+                    leftPadding: 12; topPadding: 16
+                    text: "No artist names on this album."
+                    color: Theme.textTertiary
+                    font { family: Theme.fontUi; pixelSize: Theme.sizeBody }
+                }
             }
         }
 
