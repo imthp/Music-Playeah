@@ -155,7 +155,7 @@ Window {
     // The track menu has its own Esc (TrackMenu.qml); two enabled shortcuts on one key would be ambiguous.
     Shortcut {
         sequence: "Esc"
-        enabled: !trackMenu.visible && (root.nowPlayingOpen || root.queueOpen || root.page === "album" || root.page === "person" || root.page === "search" || root.page === "work")
+        enabled: !trackMenu.visible && !albumPage.modalOpen && (root.nowPlayingOpen || root.queueOpen || root.page === "album" || root.page === "person" || root.page === "search" || root.page === "work")
         // The queue first (it may be over Now Playing), then Now Playing, then the page's Back.
         onActivated: root.queueOpen ? root.queueOpen = false : root.nowPlayingOpen ? root.nowPlayingOpen = false : root.back()
     }
@@ -208,6 +208,7 @@ Window {
                     onComposerClicked: (name) => root.openPerson("composer", name)
                     onWorkClicked: (workId) => root.openWork(workId)
                     onSearchRequested: (text) => root.openSearch(text)
+                    onAlbumReplaced: (newId) => root.albumId = newId
                 }
                 ArtistPage {
                     anchors.fill: parent

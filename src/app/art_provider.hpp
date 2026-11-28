@@ -35,6 +35,9 @@ public:
 
     // `art/` under the app data folder (QStandardPaths::AppLocalDataLocation).
     static QString defaultCacheFolder();
+    // `covers/` under the app data folder: the pictures the user chose for albums (M7a, D25), as `<hash>.<ext>`.
+    // A hash that no album's own art has is looked for here.
+    static QString coversFolder();
 
     struct Shared;  // cache, paths, stop flag: shared with the running jobs
 

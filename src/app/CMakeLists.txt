@@ -1,4 +1,4 @@
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick Network)
 qt_standard_project_setup(REQUIRES 6.5)
 
 qt_add_executable(music_playeah
@@ -7,6 +7,8 @@ qt_add_executable(music_playeah
   appinfo.hpp
   art_provider.cpp
   art_provider.hpp
+  online_client.cpp
+  online_client.hpp
   player.cpp
   player.hpp
   queue_model.cpp
@@ -15,6 +17,7 @@ qt_add_executable(music_playeah
   library_controller_browse.cpp
   library_controller_playlists.cpp
   library_controller_history.cpp
+  library_controller_metadata.cpp
   library_controller.hpp
   library_util.hpp
 )
@@ -191,6 +194,18 @@ set_source_files_properties(${MP_QML_DIR}/PlaylistPage.qml PROPERTIES
 set_source_files_properties(${MP_QML_DIR}/StatsPage.qml PROPERTIES
   QT_RESOURCE_ALIAS StatsPage.qml
 )
+set_source_files_properties(${MP_QML_DIR}/FixMetadataDialog.qml PROPERTIES
+  QT_RESOURCE_ALIAS FixMetadataDialog.qml
+)
+set_source_files_properties(${MP_QML_DIR}/CoverDialog.qml PROPERTIES
+  QT_RESOURCE_ALIAS CoverDialog.qml
+)
+set_source_files_properties(${MP_QML_DIR}/ModalFrame.qml PROPERTIES
+  QT_RESOURCE_ALIAS ModalFrame.qml
+  )
+set_source_files_properties(${MP_QML_DIR}/AlbumMenu.qml PROPERTIES
+  QT_RESOURCE_ALIAS AlbumMenu.qml
+)
 
 qt_add_qml_module(music_playeah
   URI MusicPlayeah
@@ -241,6 +256,10 @@ qt_add_qml_module(music_playeah
     ${MP_QML_DIR}/QueuePanel.qml
     ${MP_QML_DIR}/PlaylistPage.qml
     ${MP_QML_DIR}/StatsPage.qml
+    ${MP_QML_DIR}/FixMetadataDialog.qml
+    ${MP_QML_DIR}/CoverDialog.qml
+    ${MP_QML_DIR}/ModalFrame.qml
+    ${MP_QML_DIR}/AlbumMenu.qml
 )
 
 qt_add_resources(music_playeah "fonts"
@@ -256,7 +275,7 @@ qt_add_resources(music_playeah "fonts"
 target_link_libraries(music_playeah PRIVATE
   mp_core
   mp_options
-  Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick
+  Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Network
 )
 
 if(WIN32)

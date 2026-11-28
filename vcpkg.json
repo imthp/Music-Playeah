@@ -10,6 +10,7 @@
       "features": [ "avcodec", "avformat", "swresample" ]
     },
     "miniaudio",
+    "nlohmann-json",
     "sqlite3",
     "taglib"
   ]

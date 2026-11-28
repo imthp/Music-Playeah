@@ -31,6 +31,7 @@ QtObject {
     readonly property color knob: "#F4F4F5"
 
     // States
+    readonly property color scrim: "#B3000000"           // dims the page behind a dialog (M7a)
     readonly property color rowHover: "#16161A"
     readonly property color success: "#6FCF97"
 

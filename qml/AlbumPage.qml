@@ -17,6 +17,10 @@ Item {
     signal composerClicked(string name)
     signal workClicked(var workId)    // "N recordings in your library": the Work page
     signal searchRequested(string text)
+    // After a fix the album may have merged into another one (its new name already existed): show that one.
+    signal albumReplaced(var newId)
+    // True while a dialog or the menu of this page is open: Main leaves Esc to them.
+    readonly property bool modalOpen: fixDialog.visible || coverDialog.visible || albumMenu.visible
 
     property var info: ({})
     property var tracks: []
@@ -25,6 +29,14 @@ Item {
     property var flashWorkId: 0
 
     LikeState { id: albumLike; kind: "album"; refId: page.albumId }
+
+    // Instruments written in the files, then the user's own tags.
+    readonly property var chipTags: {
+        const out = [];
+        for (const list of [info.instruments || "", info.tags || ""])
+            if (list.length > 0) for (const t of list.split(", ")) if (out.indexOf(t) < 0) out.push(t);
+        return out;
+    }
 
     function reload() {
         if (!albumId) { info = {}; tracks = []; rows = []; return; }
@@ -263,13 +275,13 @@ Item {
                             }
                         }
                     }
-                    // instrument chips (click: Albums filtered by that instrument)
+                    // instrument and tag chips (click: Albums filtered by that instrument or tag). Tags are the user's own (M7a).
                     Flow {
                         width: parent.width
-                        visible: (page.info.instruments || "").length > 0
+                        visible: page.chipTags.length > 0
                         spacing: 8
                         Repeater {
-                            model: (page.info.instruments || "").length > 0 ? page.info.instruments.split(", ") : []
+                            model: page.chipTags
                             delegate: Chip { required property string modelData; text: Format.capitalize(modelData); onClicked: page.tagClicked(modelData) }
                         }
                     }
@@ -287,7 +299,15 @@ Item {
                             onClicked: albumLike.toggle()
                         }
                         PillButton { icon: "addQueue"; enabledAction: (page.albumId || 0) > 0; onClicked: TrackActions.albumMenu(page.albumId, page.info.title) }
-                        PillButton { icon: "more"; enabledAction: false }
+                        PillButton {
+                            id: moreButton
+                            icon: "more"
+                            enabledAction: (page.albumId || 0) > 0
+                            onClicked: {
+                                const p = moreButton.mapToItem(page, 0, moreButton.height + 6);
+                                albumMenu.openAt(p.x, p.y, ((Library.albumCorrections(page.albumId) || {}).corrections || 0) > 0);
+                            }
+                        }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             leftPadding: 6
@@ -379,4 +399,24 @@ Item {
     }
     SmoothScroll { anchors.fill: list; flickable: list }
     VScrollBar { flickable: list; anchors { right: parent.right; rightMargin: 6; top: list.top; bottom: list.bottom } }
+
+    // ---------------------------------------------------------------- metadata (M7a)
+    AlbumMenu {
+        id: albumMenu
+        anchors.fill: parent
+        onFixRequested: fixDialog.openFor(page.albumId, "find")
+        onEditRequested: fixDialog.openFor(page.albumId, "edit")
+        onTagsRequested: fixDialog.openFor(page.albumId, "tags")
+        onCoverRequested: coverDialog.openFor(page.albumId)
+        onUndoRequested: { if (Library.revertAlbumCorrections(page.albumId)) TrackActions.toast("Back to what the files say"); }
+    }
+    FixMetadataDialog {
+        id: fixDialog
+        anchors.fill: parent
+        onAlbumReplaced: (newId) => page.albumReplaced(newId)
+    }
+    CoverDialog {
+        id: coverDialog
+        anchors.fill: parent
+    }
 }

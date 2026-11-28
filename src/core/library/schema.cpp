@@ -359,6 +359,22 @@ ALTER TABLE playlists ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
 )sql");
 }
 
+// v9 (M7a, D71): answers of online services (MusicBrainz, later Discogs and Cover Art Archive), kept so a search the
+// user repeats, or a release they apply twice, costs no request (SPEC §7: both services rate-limit). `service` + `key`
+// (the request, normalized) identify an answer; the body is stored as received. Old rows are simply ignored after their
+// time to live, and are removed by OnlineCache::prune().
+void migrateToV9(Database& db) {
+    db.exec(R"sql(
+CREATE TABLE online_cache (
+  service     TEXT NOT NULL,                 -- musicbrainz / coverartarchive / discogs
+  key         TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  fetched_at  INTEGER NOT NULL,              -- Unix seconds
+  PRIMARY KEY (service, key)
+) WITHOUT ROWID;
+)sql");
+}
+
 struct Migration {
     int version;
     void (*apply)(Database&);
@@ -373,6 +389,7 @@ constexpr Migration kMigrations[] = {
     {6, migrateToV6},
     {7, migrateToV7},
     {8, migrateToV8},
+    {9, migrateToV9},
 };
 
 }  // namespace

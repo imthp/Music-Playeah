@@ -24,7 +24,12 @@ Item {
     Component.onCompleted: reload()
     Connections { target: Library; function onRevisionChanged() { page.reload(); } }
 
-    function tagsOf(a) { return a.instruments.length > 0 ? a.instruments.split(", ") : []; }
+    // Instruments from the files and the user's own tags (M7a).
+    function tagsOf(a) {
+        const out = a.instruments.length > 0 ? a.instruments.split(", ") : [];
+        if ((a.tags || "").length > 0) for (const t of a.tags.split(", ")) if (out.indexOf(t) < 0) out.push(t);
+        return out;
+    }
 
     readonly property var tagList: {
         const counts = {};

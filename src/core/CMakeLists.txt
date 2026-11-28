@@ -67,6 +67,10 @@ else()
   target_link_libraries(mp_taglib INTERFACE PkgConfig::MP_TAGLIB)
 endif()
 
+# ---- nlohmann/json (MusicBrainz answers, milestone 7) ----
+# vcpkg: "nlohmann-json" exports nlohmann_json::nlohmann_json. Header-only, used only inside library/musicbrainz.cpp.
+find_package(nlohmann_json CONFIG REQUIRED)
+
 # ---- core library ----
 add_library(mp_core STATIC
   format.cpp
@@ -106,10 +110,19 @@ add_library(mp_core STATIC
   library/history.hpp
   library/likes.cpp
   library/likes.hpp
+  library/musicbrainz.cpp
+  library/musicbrainz.hpp
+  library/online_cache.cpp
+  library/online_cache.hpp
+  library/overrides.cpp
+  library/overrides.hpp
   library/playlist_io.cpp
   library/playlist_io.hpp
   library/playlists.cpp
   library/playlists.hpp
+  library/release.hpp
+  library/release_match.cpp
+  library/release_match.hpp
   library/scanner.cpp
   library/scanner.hpp
   library/search.cpp
@@ -129,4 +142,4 @@ target_include_directories(mp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(mp_core PUBLIC cxx_std_20)
 target_link_libraries(mp_core
   PUBLIC Threads::Threads
-  PRIVATE mp_options mp_ffmpeg mp_miniaudio mp_sqlite mp_taglib)
+  PRIVATE mp_options mp_ffmpeg mp_miniaudio mp_sqlite mp_taglib nlohmann_json::nlohmann_json)

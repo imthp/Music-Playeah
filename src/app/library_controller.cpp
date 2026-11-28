@@ -37,6 +37,9 @@ LibraryController::LibraryController(QObject* parent) : QObject(parent) {
         likesStore_ = std::make_unique<core::library::Likes>(library_->db());
         playlistsStore_ = std::make_unique<core::library::Playlists>(library_->db());
         historyStore_ = std::make_unique<core::library::History>(library_->db());
+        onlineCache_ = std::make_unique<core::library::OnlineCache>(library_->db());
+        overridesStore_ = std::make_unique<core::library::Overrides>(library_->db());
+        online_ = std::make_unique<OnlineClient>(onlineCache_.get());
         refreshFolders();
         refreshCounts();
         // After a database upgrade (or an interrupted scan) some tracks still wait to be grouped into works.
@@ -293,7 +296,8 @@ QVariantMap LibraryController::album(qlonglong albumId) {
                 "SELECT a.title, a.album_artist, a.year, COALESCE(o.image_hash, a.art_hash, ''), "
                 "COUNT(t.id), COALESCE(SUM(t.duration_ms), 0), COUNT(DISTINCT t.work_id), "
                 "COALESCE((SELECT group_concat(g.tag, ', ') FROM album_tags g WHERE g.album_id = a.id AND g.kind = 'instrument'), ''), "
-                "(SELECT COUNT(*) FROM plays p JOIN tracks pt ON pt.id = p.track_id WHERE pt.album_id = a.id) "
+                "(SELECT COUNT(*) FROM plays p JOIN tracks pt ON pt.id = p.track_id WHERE pt.album_id = a.id), "
+                "COALESCE((SELECT group_concat(g.tag, ', ') FROM album_tags g WHERE g.album_id = a.id AND g.kind = 'user'), '') "
                 "FROM albums a LEFT JOIN image_overrides o ON o.kind = 'album' AND o.ref_id = a.id "
                 "LEFT JOIN v_tracks t ON t.album_id = a.id AND t.missing_since IS NULL "
                 "WHERE a.id = ?1 GROUP BY a.id");
@@ -310,7 +314,8 @@ QVariantMap LibraryController::album(qlonglong albumId) {
                        {"durationMs", static_cast<qlonglong>(s.getInt(5))},
                        {"works", static_cast<int>(s.getInt(6))},
                        {"instruments", fromUtf8(s.getText(7))},
-                       {"plays", static_cast<int>(s.getInt(8))}});
+                       {"plays", static_cast<int>(s.getInt(8))},
+                       {"tags", fromUtf8(s.getText(9))}});
         }
         // Most common genre, composers (by track count) and format of the album's tracks.
         auto top = [&](const char* sql) {
@@ -365,7 +370,9 @@ QVariantList LibraryController::albumRows(const QString& where, qlonglong a) {
             "        AND (t.bit_depth >= 24 OR t.sample_rate > 48000 OR t.codec = 'DSD')), "
             // Composers of the album's tracks, one per line (placeholder Composer page in 4a filters on it).
             "COALESCE((SELECT group_concat(c, char(10)) FROM (SELECT DISTINCT v.composer AS c FROM v_tracks v "
-            "          WHERE v.album_id = a.id AND v.missing_since IS NULL AND v.composer <> '')), '') "
+            "          WHERE v.album_id = a.id AND v.missing_since IS NULL AND v.composer <> '')), ''), "
+            // The user's own tags (M7a), next to the instruments.
+            "COALESCE((SELECT group_concat(g.tag, ', ') FROM album_tags g WHERE g.album_id = a.id AND g.kind = 'user'), '') "
             "FROM albums a LEFT JOIN image_overrides o ON o.kind = 'album' AND o.ref_id = a.id "
             "WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = a.id AND t.missing_since IS NULL) AND (") +
             where.toStdString() + ") ORDER BY a.sort_key");
@@ -380,7 +387,8 @@ QVariantList LibraryController::albumRows(const QString& where, qlonglong a) {
                         {"works", static_cast<int>(s.getInt(6))},
                         {"instruments", fromUtf8(s.getText(7))},
                         {"hiRes", s.getInt(8) != 0},
-                        {"composers", fromUtf8(s.getText(9))}});
+                        {"composers", fromUtf8(s.getText(9))},
+                        {"tags", fromUtf8(s.getText(10))}});
         }
     } catch (const std::exception& e) {
         setError(QString::fromUtf8(e.what()));

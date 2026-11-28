@@ -27,11 +27,23 @@ struct Row {
     std::string album;
     std::string creditsRaw;
     int year = 0;
+    std::int64_t oldAlbumId = 0;  // 0 = none; where the track was grouped before this pass
 };
 
 std::string parentDir(const std::string& path) {
     const std::size_t slash = path.rfind('/');
     return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+
+// Moves what the user attached to album `from` onto album `to` (which keeps its own where both have the same).
+void carryAlbumData(Database& db, std::int64_t from, std::int64_t to) {
+    const std::string f = std::to_string(from);
+    const std::string t = std::to_string(to);
+    db.exec("UPDATE OR IGNORE likes SET ref_id = " + t + " WHERE kind = 'album' AND ref_id = " + f);
+    db.exec("UPDATE OR IGNORE image_overrides SET ref_id = " + t + " WHERE kind = 'album' AND ref_id = " + f);
+    // Instrument chips from the files are recomputed from the credits below; everything else is the user's or MusicBrainz's.
+    db.exec("UPDATE OR IGNORE album_tags SET album_id = " + t + " WHERE album_id = " + f +
+            " AND NOT (kind = 'instrument' AND source = 'file')");
 }
 
 }  // namespace
@@ -40,18 +52,25 @@ ResolveStats resolveEntities(Database& db) {
     ResolveStats stats;
     Transaction tx(db);
 
+    // Everything below reads the *effective* tags (v_tags: the user's corrections win over the file, D18/D31), so a
+    // corrected album title or artist regroups the track. v_tags has no detected movements, which are not needed here.
+    //
     // A track without an album artist is grouped with the others of its album name. If one of them
     // changed, all of them must be looked at again (a new track by another artist turns the album
     // into a compilation).
-    db.exec(
-        "UPDATE tracks SET resolved = 0 "
-        "WHERE resolved = 1 AND album_artist = '' AND album <> '' "
-        "AND album IN (SELECT album FROM tracks WHERE resolved = 0 AND album_artist = '' AND album <> '')");
+    if (db.scalarInt("SELECT EXISTS(SELECT 1 FROM tracks WHERE resolved = 0)") != 0) {
+        db.exec(
+            "UPDATE tracks SET resolved = 0 WHERE resolved = 1 AND id IN ("
+            "SELECT id FROM v_tags WHERE album_artist = '' AND album <> '' AND album IN ("
+            "SELECT g.album FROM v_tags g JOIN tracks u ON u.id = g.id "
+            "WHERE u.resolved = 0 AND g.album_artist = '' AND g.album <> ''))");
+    }
 
     std::vector<Row> rows;
     {
         Statement s = db.prepare(
-            "SELECT id, path, artist, album_artist, composer, album, year, credits_raw FROM tracks WHERE resolved = 0");
+            "SELECT t.id, t.path, v.artist, v.album_artist, v.composer, v.album, v.year, t.credits_raw, t.album_id "
+            "FROM tracks t JOIN v_tags v ON v.id = t.id WHERE t.resolved = 0");
         while (s.step()) {
             Row r;
             r.id = s.getInt(0);
@@ -62,6 +81,7 @@ ResolveStats resolveEntities(Database& db) {
             r.album = s.getText(5);
             r.year = static_cast<int>(s.getInt(6));
             r.creditsRaw = s.getText(7);
+            r.oldAlbumId = s.isNull(8) ? 0 : s.getInt(8);
             rows.push_back(std::move(r));
         }
     }
@@ -77,6 +97,8 @@ ResolveStats resolveEntities(Database& db) {
     std::unordered_map<std::string, std::int64_t> artistIds;
     std::unordered_map<std::string, std::int64_t> albumIds;
     std::set<std::int64_t> touchedAlbums;
+    // Old album -> the albums its tracks went to in this pass, to carry the user's data along (below).
+    std::map<std::int64_t, std::set<std::int64_t>> movedTo;
 
     Statement findArtist = db.prepare("SELECT id FROM artists WHERE name_key = ?1");
     Statement insertArtist = db.prepare("INSERT INTO artists(name, name_key, sort_name) VALUES (?1, ?2, ?3)");
@@ -154,6 +176,9 @@ ResolveStats resolveEntities(Database& db) {
             album = albumId(albumArtist, r.album, r.year);
             touchedAlbums.insert(*album);
         }
+        if (r.oldAlbumId != 0 && (!album || *album != r.oldAlbumId)) {
+            movedTo[r.oldAlbumId].insert(album ? *album : 0);
+        }
 
         artist ? update.bind(1, *artist) : update.bind(1, nullptr);
         composer ? update.bind(2, *composer) : update.bind(2, nullptr);
@@ -176,7 +201,7 @@ ResolveStats resolveEntities(Database& db) {
 
     // An album's year is its earliest year among its tracks.
     Statement updateYear = db.prepare(
-        "UPDATE albums SET year = COALESCE((SELECT MIN(year) FROM tracks WHERE album_id = albums.id AND year > 0), 0) "
+        "UPDATE albums SET year = COALESCE((SELECT MIN(year) FROM v_tags WHERE album_id = albums.id AND year > 0), 0) "
         "WHERE id = ?1");
     Statement artAgain = db.prepare("UPDATE albums SET art_checked = 0 WHERE id = ?1");
     for (const std::int64_t id : touchedAlbums) {
@@ -195,6 +220,21 @@ ResolveStats resolveEntities(Database& db) {
             "SELECT DISTINCT t.album_id, c.instrument, 'instrument', 'file' FROM credits c "
             "JOIN tracks t ON t.id = c.track_id "
             "WHERE c.instrument IS NOT NULL AND c.instrument <> '' AND c.source = 'file' AND t.album_id IS NOT NULL");
+    }
+
+    // An album whose tracks all moved to one other album (its title or artist was corrected, in the files or by the
+    // user) keeps what the user attached to it: the heart, the chosen cover and the tags. Without this a rename would
+    // look like a new album and the old one's data would be deleted with it. A partial move carries nothing: the
+    // album is still there and keeps its own data.
+    for (const auto& [from, targets] : movedTo) {
+        if (targets.size() != 1 || *targets.begin() == 0) {
+            continue;
+        }
+        const std::int64_t to = *targets.begin();
+        if (db.scalarInt("SELECT EXISTS(SELECT 1 FROM tracks WHERE album_id = " + std::to_string(from) + ")") != 0) {
+            continue;
+        }
+        carryAlbumData(db, from, to);
     }
 
     // Retagged files leave empty albums and unused artists behind. Albums/artists the user added

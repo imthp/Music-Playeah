@@ -3,6 +3,7 @@
 #include <QBuffer>
 #include <QCache>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
@@ -87,8 +88,20 @@ core::library::Bytes sourceBytes(const ArtProvider::Shared& shared, const QStrin
         source = s.getText(0);
     }
     if (source.empty()) {
-        error = QStringLiteral("no cover with hash %1").arg(hash);
-        return {};
+        // Not an album's own art: a picture the user chose (copied into covers/ under its hash).
+        const QStringList chosen = QDir(ArtProvider::coversFolder()).entryList({hash + QStringLiteral(".*")}, QDir::Files);
+        if (chosen.isEmpty()) {
+            error = QStringLiteral("no cover with hash %1").arg(hash);
+            return {};
+        }
+        QFile file(QDir(ArtProvider::coversFolder()).filePath(chosen.constFirst()));
+        if (!file.open(QIODevice::ReadOnly)) {
+            error = QStringLiteral("cover file could not be opened: %1").arg(file.fileName());
+            return {};
+        }
+        const QByteArray data = file.readAll();
+        return core::library::Bytes(reinterpret_cast<const std::uint8_t*>(data.constData()),
+                                    reinterpret_cast<const std::uint8_t*>(data.constData()) + data.size());
     }
     core::library::Bytes bytes = core::library::loadArtSource(source);
     if (bytes.empty()) {
@@ -257,6 +270,10 @@ ArtProvider::~ArtProvider() {
 
 QString ArtProvider::defaultCacheFolder() {
     return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("art"));
+}
+
+QString ArtProvider::coversFolder() {
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("covers"));
 }
 
 void ArtProvider::prewarm(const QStringList& hashes) {

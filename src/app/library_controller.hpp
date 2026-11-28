@@ -16,11 +16,16 @@
 #include "core/library/history.hpp"
 #include "core/library/library.hpp"
 #include "core/library/likes.hpp"
+#include "core/library/online_cache.hpp"
+#include "core/library/overrides.hpp"
 #include "core/library/playlists.hpp"
+#include "core/library/release.hpp"
+#include "core/library/release_match.hpp"
 #include "core/library/scanner.hpp"
 #include "core/library/search.hpp"
 #include "core/library/search_load.hpp"
 #include "core/library/work_tree.hpp"
+#include "online_client.hpp"
 
 namespace mp::app {
 
@@ -59,6 +64,8 @@ class LibraryController : public QObject {
     Q_PROPERTY(int playlistsRevision READ playlistsRevision NOTIFY playlistsChanged)
     // Milestone 6: bumps whenever a play is logged or taken out of the history.
     Q_PROPERTY(int historyRevision READ historyRevision NOTIFY historyChanged)
+    // Milestone 7a: true while a MusicBrainz / Cover Art Archive request of the fix-metadata dialog is under way.
+    Q_PROPERTY(bool metadataBusy READ metadataBusy NOTIFY metadataBusyChanged)
 
 public:
     explicit LibraryController(QObject* parent = nullptr);
@@ -83,6 +90,7 @@ public:
     int likesRevision() const { return likesRevision_; }
     int playlistsRevision() const { return playlistsRevision_; }
     int historyRevision() const { return historyRevision_; }
+    bool metadataBusy() const { return metadataBusy_ > 0; }
 
     // Adds a music folder (from a FolderDialog) and scans it.
     Q_INVOKABLE void addFolder(const QUrl& folder);
@@ -217,7 +225,62 @@ public:
     // time), artists (5), tracks (5, maps as in stats()), genres (4)}. Empty map for an invalid range. (D67)
     Q_INVOKABLE QVariantMap hourStats(const QString& period, int hourFrom, int hourTo);
 
+    // ---- Milestone 7a (library_controller_metadata.cpp): metadata fixes (SPEC §7, D18, D71). Corrections are stored
+    // in the database, never in the files; every call that changes something bumps `revision`, so pages reload.
+    // Nothing here runs while a scan is running (the scanner writes the same tables): the call answers with an
+    // error text instead.
+
+    // What has been corrected on an album: {tracks, correctedTracks, corrections, source ("musicbrainz" / "manual" / ""),
+    // sourceId (release id or ""), hasCoverOverride}.
+    Q_INVOKABLE QVariantMap albumCorrections(qlonglong albumId);
+    // The values the album form starts from: {album, album_artist, year, genre, composer}, each {value, mixed}; `mixed`
+    // is true when the tracks differ (value is ""). Effective values, corrections applied.
+    Q_INVOKABLE QVariantMap albumFields(qlonglong albumId);
+    // Which fields of which tracks carry a correction: {trackId: ["title", ...]} (only tracks that have one).
+    Q_INVOKABLE QVariantMap correctedFields(qlonglong albumId);
+    // Saves a manual edit. `albumValues`: field -> text for album, album_artist, year, genre, composer, written to every
+    // track of the album. `trackEdits`: [{id, title?, artist?, composer?, disc_no?, track_no?}] for single tracks. Only
+    // fields that are present are touched. A value equal to the file's own tag removes its correction. Returns {ok,
+    // written, removed, rejected, albumId (the album may have changed id when it merged into another), message}.
+    Q_INVOKABLE QVariantMap saveAlbumEdits(qlonglong albumId, const QVariantMap& albumValues, const QVariantList& trackEdits);
+    // Removes every correction of an album / a track: back to what the files say.
+    Q_INVOKABLE bool revertAlbumCorrections(qlonglong albumId);
+    Q_INVOKABLE bool revertTrackCorrections(qlonglong trackId);
+
+    // MusicBrainz. searchReleases() answers by `releasesFound`; previewRelease() by `releasePreview`; both are
+    // asynchronous (the first search may wait a second behind another request) and answers for an older request are dropped.
+    // `releases`: [{id, title, artist, year, country, label, format, trackCount, match (0..100), best}] best first.
+    Q_INVOKABLE void searchReleases(qlonglong albumId, const QString& album, const QString& artist);
+    // `preview`: {releaseId, title, artist, year, trackCount, confidence (0..100), rows: [{index, scope ("album" / "track"),
+    // trackId, track (label of the track), field, label, current, proposed, selected}], unmatched [{id, title}],
+    // unmatchedRelease, coverUrl}.
+    Q_INVOKABLE void previewRelease(qlonglong albumId, const QString& releaseId);
+    // Applies the rows of the last preview whose `index` is in `rowIndexes`; `withCover` also takes the release's front
+    // cover from the Cover Art Archive (answers later by `coverChanged`). Result as saveAlbumEdits().
+    Q_INVOKABLE QVariantMap applyRelease(qlonglong albumId, const QVariantList& rowIndexes, bool withCover);
+
+    // Free-form album tags (SPEC §8b2): player-only, shown as chips next to the instruments.
+    Q_INVOKABLE QStringList userTags(qlonglong albumId);
+    Q_INVOKABLE QStringList allUserTags();  // every tag in use, most used first: suggestions for the add field
+    Q_INVOKABLE bool addUserTag(qlonglong albumId, const QString& tag);
+    Q_INVOKABLE bool removeUserTag(qlonglong albumId, const QString& tag);
+
+    // Covers (SPEC §6, D25). The chosen image is copied into the app data folder; the file stays where it is.
+    // setAlbumCoverFromFile: {ok, message}. findCovers() answers by `coversFound` with [{url, thumbnail, releaseId,
+    // releaseTitle}] from the Cover Art Archive (for the release the album was fixed with, else the best search results);
+    // setAlbumCoverFromUrl() takes one of those urls and answers by `coverChanged`.
+    Q_INVOKABLE QVariantMap setAlbumCoverFromFile(qlonglong albumId, const QUrl& file);
+    Q_INVOKABLE void findCovers(qlonglong albumId);
+    Q_INVOKABLE void setAlbumCoverFromUrl(qlonglong albumId, const QString& url);
+    Q_INVOKABLE bool clearAlbumCover(qlonglong albumId);  // back to the file's own art
+    static QString coversFolder();                        // `covers/` under the app data folder
+
 signals:
+    void metadataBusyChanged();
+    void releasesFound(qlonglong albumId, const QVariantList& releases, const QString& error);
+    void releasePreview(qlonglong albumId, const QVariantMap& preview, const QString& error);
+    void coversFound(qlonglong albumId, const QVariantList& covers, const QString& error);
+    void coverChanged(qlonglong albumId, bool ok, const QString& message);
     void historyChanged();
     void playlistsChanged();
     void foldersChanged();
@@ -230,6 +293,7 @@ signals:
     void likesChanged();
 
 private:
+    void runReleaseSearch(qlonglong albumId, const QString& albumTitle, const QString& artist, int token);
     void handleProgress(const core::library::ScanProgress& progress);
     void handleDone(const core::library::ScanSummary& summary);
     void refreshFolders();
@@ -252,6 +316,20 @@ private:
     void setError(const QString& text);
     // M6: ranked track ids -> playable track maps with periodPlays / periodMs, at most `limit`.
     QVariantList rankedTrackRows(const std::vector<core::library::RankedTrack>& ranked, int limit);
+    // M7a
+    bool metadataAllowed();  // false (and errorText set) while a scan runs
+    void dataChanged();      // after a correction: counts, revision, likes
+    void busy(int delta);
+    QVariantMap editResult(const core::library::OverrideOutcome& out, qlonglong albumId, const QString& what);
+    QVariantMap storeCover(qlonglong albumId, const QByteArray& bytes, const char* source);
+    struct FixSession {
+        qlonglong albumId = 0;
+        core::library::LibraryAlbum album;
+        core::library::Release release;
+        core::library::Alignment alignment;
+        core::library::Diff diff;
+        bool valid = false;
+    };
 
     QString databasePath_;
     QStringList folders_;
@@ -283,6 +361,12 @@ private:
     std::unique_ptr<core::library::Likes> likesStore_;  // after library_: uses its connection
     std::unique_ptr<core::library::Playlists> playlistsStore_;
     std::unique_ptr<core::library::History> historyStore_;
+    std::unique_ptr<core::library::OnlineCache> onlineCache_;
+    std::unique_ptr<core::library::Overrides> overridesStore_;
+    std::unique_ptr<OnlineClient> online_;
+    FixSession fix_;
+    int metadataBusy_ = 0;
+    int searchToken_ = 0;   // each request of the fix dialog takes the next number; older answers are dropped
 };
 
 }  // namespace mp::app
