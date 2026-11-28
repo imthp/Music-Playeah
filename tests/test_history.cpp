@@ -166,6 +166,17 @@ TEST_CASE("Listening time by hour of day", "[history]") {
     CHECK(h[21] == 0);
 }
 
+TEST_CASE("Listening time by day of the week, Monday first", "[history]") {
+    Library lib;
+    lib.play(4, kNov2 + 10 * kHour, 200'000);            // Monday Nov 2
+    lib.play(4, kNov2 + 6 * kDay + 23 * kHour, 100'000); // Sunday Nov 8, 23:00
+    lib.play(1, kNov2 + 7 * kDay + 1, 150'000);          // the next Monday
+    const auto w = lib.history.listeningByWeekday({kNov2, kNov2 + 8 * kDay});
+    CHECK(w[0] == 350'000);
+    CHECK(w[6] == 100'000);
+    CHECK(w[3] == 0);
+}
+
 TEST_CASE("Top artists, albums and tracks rank by plays, then listening time", "[history]") {
     Library lib;
     lib.play(4, kNov2 + 1, 200'000);
@@ -221,6 +232,13 @@ TEST_CASE("A work counts one listen per sitting with one recording", "[history]"
     CHECK(works[0].listens == 4);
     CHECK(works[0].plays == 7);
     CHECK(works[0].listeningMs == 150'000 + 240'000 + 150'000 + 150'000 + 160'000 + 240'000 + 150'000);
+    CHECK(works[0].albumId == 1);  // the recording heard most: 6 of the 7 plays
+    CHECK(works[0].artHash == "hash1");
+    // In the evening hour only the other recording (no cover) was heard.
+    const auto evening = lib.history.topWorks({kNov2 + 18 * kHour, kNov2 + 19 * kHour}, 5);
+    REQUIRE(evening.size() == 1);
+    CHECK(evening[0].albumId == 2);
+    CHECK(evening[0].artHash.empty());
 
     // Inside a period that starts mid-listen, the first play in it opens a listen.
     const auto late = lib.history.topWorks({kNov2 + 22 * kHour + 100, kNov2 + kDay}, 5);

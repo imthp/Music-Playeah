@@ -256,3 +256,23 @@ TEST_CASE("stats over 150,000 external plays stay quick", "[.perf][history][exte
     timed("recent(100)", [&] { lib.history->recent(100); });
     CHECK(totals.externalPlays == 150'000);
 }
+
+TEST_CASE("an external album without a Last.fm picture falls back to the Cover Art Archive", "[history][external]") {
+    Lib lib;
+    lib.history->setIncludeExternal(true);
+    lib.outside("Minsoo Sohn", "Prelude in C", "Well-Tempered Clavier", kNov2 + 100);
+    lib.outside("Elsewhere", "Song", "No Id", kNov2 + 200);
+    lib.outside("Pictured", "Song", "Has Picture", kNov2 + 300, "https://img/p.jpg");
+    lib.db->exec("UPDATE external_plays SET album_mbid = 'abc-123' WHERE artist IN ('Minsoo Sohn', 'Pictured')");
+
+    const auto albums = lib.history->topAlbums(kWeek, 10);
+    REQUIRE(albums.size() == 3);
+    for (const auto& a : albums) {
+        if (a.title == "Well-Tempered Clavier") CHECK(a.imageUrl == "https://coverartarchive.org/release/abc-123/front-250");
+        if (a.title == "No Id") CHECK(a.imageUrl.empty());
+        if (a.title == "Has Picture") CHECK(a.imageUrl == "https://img/p.jpg");  // Last.fm's own picture wins
+    }
+    const auto rows = lib.history->recent(10);
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[2].imageUrl == "https://coverartarchive.org/release/abc-123/front-250");
+}
