@@ -64,13 +64,19 @@ LastfmController::LastfmController(QObject* parent) : QObject(parent) {
     nam_.setTransferTimeout(kTimeoutMs);
     // `subtitle` depends on the state as well as on the queue: one notify signal serves it.
     connect(this, &LastfmController::stateChanged, this, &LastfmController::queuedChanged);
+    // Likes waiting to be sent as loved tracks (M9) go out as soon as there is a login to send them with.
+    connect(this, &LastfmController::stateChanged, this, [this] {
+        if (loggedIn()) QTimer::singleShot(0, this, &LastfmController::flushLoves);
+    });
     retryTimer_.setSingleShot(true);
     connect(&retryTimer_, &QTimer::timeout, this, &LastfmController::flush);
     // What was left from the last run (a crash, no network at quit) goes out a few seconds after start.
     startupTimer_.setSingleShot(true);
     connect(&startupTimer_, &QTimer::timeout, this, [this] {
         refreshQueued();
+        refreshLovedQueued();
         flush();
+        flushLoves();
     });
     startupTimer_.start(5000);
     if (open()) {

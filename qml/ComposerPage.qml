@@ -256,6 +256,17 @@ Item {
                     }
                 }
             }
+            // M9 (SPEC §8c): born / died, tags, a short biography from MusicBrainz + Wikipedia, cached.
+            Item {
+                width: parent.width
+                height: bio.visible ? bio.height + 18 : 0
+                ArtistBio {
+                    id: bio
+                    y: 18
+                    personId: page.person.id || 0
+                    personName: page.person.name || page.name
+                }
+            }
             // filter chips: form, then instrument
             Item {
                 width: parent.width

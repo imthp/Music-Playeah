@@ -65,6 +65,15 @@ Item {
         elide: Text.ElideRight
         font { family: Theme.fontUi; pixelSize: Theme.sizeBody - 1 }
     }
+    // A third line when the page says why (For You, M9: "Similar to Halden").
+    Text {
+        anchors { left: parent.left; right: parent.right; top: frame.bottom; topMargin: 50 }
+        visible: card.album && (card.album.because || "").length > 0
+        text: card.album ? (card.album.because || "") : ""
+        color: Theme.textTertiary
+        elide: Text.ElideRight
+        font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
+    }
     MouseArea {
         id: mouse
         anchors.fill: parent

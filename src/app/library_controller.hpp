@@ -10,10 +10,12 @@
 #include <QtQml/qqmlregistration.h>
 
 #include <deque>
+#include <QSet>
 #include <memory>
 #include <optional>
 #include <vector>
 
+#include "core/library/artist_info.hpp"
 #include "core/library/history.hpp"
 #include "core/library/library.hpp"
 #include "core/library/likes.hpp"
@@ -70,6 +72,12 @@ class LibraryController : public QObject {
     // stored (matched ones are ordinary plays); `includeExternal` = the stats page counts them (a setting, on by default).
     Q_PROPERTY(bool includeExternal READ includeExternal WRITE setIncludeExternal NOTIFY externalChanged)
     Q_PROPERTY(int externalPlays READ externalPlays NOTIFY externalChanged)
+    // Milestone 9 (D92-D94): online info on artist / composer pages (a setting, on by default; off = no requests at all) and the
+    // For You page: `forYou` = {albums, tracks, discover, offline, noSeeds, status, builtAt}.
+    Q_PROPERTY(bool onlineInfo READ onlineInfo WRITE setOnlineInfo NOTIFY onlineInfoChanged)
+    Q_PROPERTY(QVariantMap forYou READ forYou NOTIFY forYouChanged)
+    Q_PROPERTY(bool forYouBusy READ forYouBusy NOTIFY forYouChanged)
+    Q_PROPERTY(QString forYouStatus READ forYouStatus NOTIFY forYouChanged)
     // Milestone 7a: true while a MusicBrainz / Cover Art Archive request of the fix-metadata dialog is under way.
     Q_PROPERTY(bool metadataBusy READ metadataBusy NOTIFY metadataBusyChanged)
     // Milestone 7b: a Discogs personal token is stored (QSettings, never in the database or the cache).
@@ -339,11 +347,39 @@ public:
     // Sets the composer of the album's tracks that have none (a correction, D18). Result as saveAlbumEdits().
     Q_INVOKABLE QVariantMap applyComposer(qlonglong albumId, const QString& name);
 
+    // ---- Milestone 9
+    bool onlineInfo() const;
+    void setOnlineInfo(bool on);
+    QVariantMap forYou() const { return forYou_; }
+    bool forYouBusy() const { return forYouBusy_; }
+    QString forYouStatus() const { return forYouStatus_; }
+    // What is stored about an artist or composer (they share ids, D49): {has, summary, born, died, bornPlace, diedPlace, tags,
+    // source ("wikipedia" / "lastfm"), sourceUrl, license, isGroup, loading, enabled}. Never asks the network.
+    Q_INVOKABLE QVariantMap artistInfo(qlonglong artistId);
+    // Fetches (or refreshes after 30 days) what the online sources say about this person or group. Answers by artistInfoChanged;
+    // does nothing when online info is off. `force` asks again whatever is stored.
+    Q_INVOKABLE void requestArtistInfo(qlonglong artistId, const QString& name, bool force = false);
+    // Forgets every fetched bio and the photos that came from the web (the user's own photos stay).
+    Q_INVOKABLE void forgetArtistInfo();
+    // Builds the For You page (Last.fm's similar artists / tracks for the seeds, cached 7 days; the library's own genre / artist when
+    // Last.fm is not set up or not reachable). Not again within ten minutes unless something changed or `force`.
+    Q_INVOKABLE void refreshForYou(bool force = false);
+    // A track, or a whole work (its movements, one recording), as the maps Player.playTracks / addToQueue take.
+    Q_INVOKABLE QVariantList suggestionItems(qlonglong trackId, qlonglong workId);
+    // Autoplay (Player.autoplayWanted): answers by autoplayReady(items, token); the items carry `autoplayLabel`.
+    Q_INVOKABLE void requestAutoplay(const QVariantList& recentTrackIds, int token);
+
 public slots:
+    // The loved-tracks import (M9) liked tracks behind this object's back: read the likes again.
+    void reloadLikesFromDisk();
     // The Last.fm import stored or moved plays (LastfmController::historyImported): reload counts and bump historyRevision.
     void lastfmHistoryChanged();
 
 signals:
+    void onlineInfoChanged();
+    void artistInfoChanged(qlonglong artistId);   // 0 = everything
+    void forYouChanged();
+    void autoplayReady(const QVariantList& items, int token);
     void externalChanged();
     void metadataBusyChanged();
     void discogsChanged();
@@ -364,6 +400,8 @@ signals:
     void errorTextChanged();
     void revisionChanged();
     void likesChanged();
+    // A track was liked or unliked (M9: Last.fm loved tracks, main.cpp).
+    void trackLiked(qlonglong trackId, bool liked);
 
 private:
     void runReleaseSearch(qlonglong albumId, const QString& albumTitle, const QString& artist, const QString& source, int token);
@@ -395,6 +433,13 @@ private:
     void busy(int delta);
     QVariantMap editResult(const core::library::OverrideOutcome& out, qlonglong albumId, const QString& what);
     QVariantMap storeCover(qlonglong albumId, const QByteArray& bytes, const char* source);
+    // M9 (library_controller_discover.cpp)
+    void stepArtistInfo(qlonglong artistId, std::shared_ptr<core::library::artistinfo::Fetch> fetch);
+    void finishArtistInfo(qlonglong artistId, const core::library::artistinfo::Fetch& fetch);
+    void stepForYou(std::shared_ptr<void> run);
+    void finishForYou(std::shared_ptr<void> run);
+    void stepAutoplay(std::shared_ptr<void> run);
+    void finishAutoplay(std::shared_ptr<void> run);
     // M7b
     QVariantMap storeImage(const char* kind, qlonglong refId, const QByteArray& bytes, const char* source);
     QString discogsToken() const;
@@ -445,6 +490,13 @@ private:
     int searchIndexRevision_ = -1;  // `revision_` the index was built at
     std::vector<core::library::ComposerSummary> composers_;
     int composersRevision_ = -1;
+    QSet<qlonglong> infoLoading_;   // artists whose online info is being fetched (M9)
+    QVariantMap forYou_;
+    bool forYouBusy_ = false;
+    QString forYouStatus_;
+    int forYouToken_ = 0;           // a newer run drops the answers of an older one
+    qint64 forYouBuiltAt_ = 0;
+    int forYouRevision_ = -1;       // history + likes + library revisions the page was built at
 
     // Order matters: the scanner (its threads) is destroyed before the library it reads from.
     std::unique_ptr<core::library::Library> library_;

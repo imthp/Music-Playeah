@@ -196,8 +196,13 @@ bool LibraryController::setLiked(const QString& kind, qlonglong id, bool liked) 
         setError(tr("Could not save the like: %1").arg(QString::fromUtf8(e.what())));
         return was;
     }
+    if (*k == LikeKind::Track) {
+        emit trackLiked(id, liked);  // M9: with "loved tracks" on, Last.fm hears about it
+    }
     return liked;
 }
+
+void LibraryController::reloadLikesFromDisk() { reloadLikes(); }
 
 bool LibraryController::toggleLike(const QString& kind, qlonglong id) { return setLiked(kind, id, !isLiked(kind, id)); }
 

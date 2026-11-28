@@ -504,6 +504,30 @@ CREATE TABLE lastfm_import (
 )sql");
 }
 
+// Milestone 9 (D92-D96). `artist_info` grows what the online sources give (places, tags, which source, the photo's URL, whether
+// the user took the photo away); `love_outbox` holds likes / unlikes waiting to be sent to Last.fm as loved tracks.
+void migrateToV14(Database& db) {
+    db.exec(R"sql(
+ALTER TABLE artist_info ADD COLUMN born_place TEXT;
+ALTER TABLE artist_info ADD COLUMN died_place TEXT;
+ALTER TABLE artist_info ADD COLUMN tags TEXT;
+ALTER TABLE artist_info ADD COLUMN source TEXT;
+ALTER TABLE artist_info ADD COLUMN mbid TEXT;
+ALTER TABLE artist_info ADD COLUMN photo_url TEXT;
+ALTER TABLE artist_info ADD COLUMN photo_declined INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE artist_info ADD COLUMN is_group INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE love_outbox (
+  id          INTEGER PRIMARY KEY,
+  artist      TEXT NOT NULL,
+  track       TEXT NOT NULL,
+  love        INTEGER NOT NULL,              -- 1 = track.love, 0 = track.unlove
+  created_at  INTEGER NOT NULL,
+  attempts    INTEGER NOT NULL DEFAULT 0
+);
+)sql");
+}
+
 struct Migration {
     int version;
     void (*apply)(Database&);
@@ -523,6 +547,7 @@ constexpr Migration kMigrations[] = {
     {11, migrateToV11},
     {12, migrateToV12},
     {13, migrateToV13},
+    {14, migrateToV14},
 };
 
 }  // namespace

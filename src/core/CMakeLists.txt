@@ -95,6 +95,8 @@ add_library(mp_core STATIC
   playback/play_queue.hpp
   playback/play_tracker.cpp
   playback/play_tracker.hpp
+  lastfm/discovery.cpp
+  lastfm/discovery.hpp
   lastfm/history_import.cpp
   lastfm/history_import.hpp
   lastfm/lastfm.cpp
@@ -105,6 +107,8 @@ add_library(mp_core STATIC
   lastfm/scrobble_queue.hpp
   library/art.cpp
   library/art.hpp
+  library/artist_info.cpp
+  library/artist_info.hpp
   library/artist_split.cpp
   library/artist_split.hpp
   library/composer_suggest.cpp
@@ -142,6 +146,8 @@ add_library(mp_core STATIC
   library/search.cpp
   library/search.hpp
   library/search_load.cpp
+  library/suggest.cpp
+  library/suggest.hpp
   library/search_load.hpp
   library/work_identity.cpp
   library/work_identity.hpp

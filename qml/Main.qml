@@ -43,7 +43,7 @@ Window {
     property var history: []
 
     function snapshot() {
-        const labels = { albums: "Albums", settings: "Settings", liked: "Liked", search: "Search", stats: "History & Stats" };
+        const labels = { albums: "Albums", settings: "Settings", liked: "Liked", search: "Search", stats: "History & Stats", foryou: "For You" };
         return {
             page: page, albumId: albumId, personKind: personKind, personName: personName,
             workId: focusWorkId, workPage: workPageId, albumWork: albumWorkId, query: searchQuery, playlist: playlistId,
@@ -137,8 +137,7 @@ Window {
         page = key;
     }
     readonly property var placeholders: ({
-        artists: "Artists", songs: "Songs", composers: "Composers",
-        foryou: "For You"
+        artists: "Artists", songs: "Songs", composers: "Composers"
     })
 
     // Keyboard focus (PROGRESS 4b bug): a search field keeps the keys only while you are typing in it. Clicking
@@ -277,6 +276,13 @@ Window {
                     onArtistClicked: (name) => root.openPerson("artist", name)
                     onComposerClicked: (name) => root.openPerson("composer", name)
                     onWorkClicked: (workId) => root.openWork(workId)
+                    onSearchRequested: (text) => root.openSearch(text)
+                }
+                ForYouPage {
+                    anchors.fill: parent
+                    visible: root.page === "foryou"
+                    onAlbumClicked: (album) => root.openAlbum(album.id)
+                    onArtistClicked: (name) => root.openPerson("artist", name)
                     onSearchRequested: (text) => root.openSearch(text)
                 }
                 SearchPage {

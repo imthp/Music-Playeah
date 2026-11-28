@@ -85,6 +85,23 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // Autoplay / "Continue with similar music" (milestone 9, D20, D92): the player asks when the last track of the queue is
+    // audible, the library answers with a few tracks that sound like the recent ones, the player adds them.
+    {
+        auto* library = engine.singletonInstance<mp::app::LibraryController*>("MusicPlayeah", "Library");
+        auto* player = engine.singletonInstance<mp::app::Player*>("MusicPlayeah", "Player");
+        if (library && player) {
+            QObject::connect(player, &mp::app::Player::autoplayWanted, library, &mp::app::LibraryController::requestAutoplay);
+            QObject::connect(library, &mp::app::LibraryController::autoplayReady, player, &mp::app::Player::addAutoplay);
+        }
+        // Loved tracks (M9, D95): a like on a track reaches Last.fm when that option is on; loved tracks read back become likes.
+        auto* lastfm = engine.singletonInstance<mp::app::LastfmController*>("MusicPlayeah", "Lastfm");
+        if (library && lastfm) {
+            QObject::connect(library, &mp::app::LibraryController::trackLiked, lastfm, &mp::app::LastfmController::trackLikeChanged);
+            QObject::connect(lastfm, &mp::app::LastfmController::lovedImported, library, &mp::app::LibraryController::reloadLikesFromDisk);
+        }
+    }
+
     // Milestone 2 test aid: `music_playeah.exe "D:\Music\Some Album"` opens and plays that folder
     // (or a file, starting there). Handy as the debug command-line argument in VS / VS Code.
     const QStringList args = QCoreApplication::arguments();

@@ -267,6 +267,33 @@ Rectangle {
                         color: Theme.accent
                         font { family: Theme.fontUi; pixelSize: Theme.sizeMeta; weight: Font.Medium }
                     }
+                    // M9 (SPEC §9, D20): when the queue ends, add a few library tracks that sound like what played.
+                    Item {
+                        width: autoplayRow.implicitWidth + 20; height: 36
+                        Rectangle { anchors.fill: parent; radius: 18; color: autoplayMouse.containsMouse ? panel.hoverColor : "transparent" }
+                        Row {
+                            id: autoplayRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Icon { anchors.verticalCenter: parent.verticalCenter; name: "foryou"; size: 16; color: Player.autoplay ? Theme.accent : Theme.textSecondary }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: Player.autoplay ? "Autoplay on" : "Autoplay"
+                                color: Player.autoplay ? Theme.accent : Theme.textSecondary
+                                font { family: Theme.fontUi; pixelSize: Theme.sizeBody - 1; weight: Font.Medium }
+                            }
+                        }
+                        MouseArea {
+                            id: autoplayMouse
+                            anchors { fill: parent; margins: -4 }
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                Player.autoplay = !Player.autoplay;
+                                TrackActions.toast(Player.autoplay ? "Autoplay on: similar music from your library when the queue ends" : "Autoplay off");
+                            }
+                        }
+                    }
                     SmallButton { visible: list.count > 0; text: "Clear"; onClicked: Player.clearQueue() }
                 }
             }
@@ -276,7 +303,9 @@ Rectangle {
                 width: parent.width
                 leftPadding: 24; rightPadding: 24; topPadding: 4
                 wrapMode: Text.WordWrap
-                text: Player.repeatMode === "off" ? "That is the last track. Playback stops when it ends." : "Nothing after this track; it repeats."
+                text: Player.repeatMode !== "off" ? "Nothing after this track; it repeats."
+                    : Player.autoplay ? "That is the last track. Autoplay adds similar music from your library as it ends."
+                    : "That is the last track. Playback stops when it ends."
                 color: Theme.textTertiary
                 font { family: Theme.fontUi; pixelSize: Theme.sizeBody - 1 }
             }
@@ -430,6 +459,15 @@ Rectangle {
                         elide: Text.ElideRight; maximumLineCount: 1
                         color: Theme.textSecondary
                         font { family: Theme.fontUi; pixelSize: Theme.sizeBody - 1 }
+                    }
+                    // Autoplay's reason ("Autoplay · similar to Halden"), on the first row of what it added (M9).
+                    Text {
+                        width: parent.width
+                        visible: (d.track.autoplayLabel || "").length > 0 && (!d.inGroup || d.groupPos === 1)
+                        text: d.track.autoplayLabel || ""
+                        elide: Text.ElideRight; maximumLineCount: 1
+                        color: Theme.accent
+                        font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
                     }
                 }
                 // time, replaced by the remove cross while the row is hovered

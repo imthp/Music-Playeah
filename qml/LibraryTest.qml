@@ -439,6 +439,85 @@ Item {
                 color: Theme.textTertiary
                 font.pixelSize: Theme.sizeMeta
             }
+
+            // Loved tracks (M9, D95): hearts on tracks <-> Last.fm "loved". Off by default.
+            CapsLabel { visible: Lastfm.configured; text: "Loved tracks" }
+            Label {
+                visible: Lastfm.configured
+                width: parent.width
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: Lastfm.syncLoved
+                      ? "On: a heart on a track also loves it on Last.fm, and removing the heart un-loves it" + (Lastfm.lovedQueued > 0 ? " (" + Lastfm.lovedQueued + " waiting to be sent)." : ".")
+                      : "Off. Turn it on to send your track hearts to Last.fm as loved tracks. Reading your loved tracks (below) works either way and only ever adds hearts."
+                color: Theme.textSecondary
+            }
+            Row {
+                spacing: 12
+                visible: Lastfm.configured
+                Pill {
+                    primary: Lastfm.syncLoved
+                    text: Lastfm.syncLoved ? "Sync hearts with Last.fm: on" : "Sync hearts with Last.fm: off"
+                    onClicked: Lastfm.syncLoved = !Lastfm.syncLoved
+                }
+                Pill { text: "Read my loved tracks"; enabled: !Lastfm.lovedBusy && Lastfm.importUser.length > 0; onClicked: Lastfm.importLoved() }
+                Pill { text: "Send my hearts now"; enabled: Lastfm.loggedIn && !Lastfm.lovedBusy; onClicked: Lastfm.sendLikes() }
+            }
+            Label {
+                width: parent.width
+                visible: Lastfm.configured && Lastfm.lovedStatus.length > 0
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: Lastfm.lovedStatus
+                color: Theme.textSecondary
+            }
+            Label {
+                visible: Lastfm.configured
+                width: parent.width
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: "Sending needs a login; reading needs only the API key and a user name. Untested against the real service."
+                color: Theme.textTertiary
+                font.pixelSize: Theme.sizeMeta
+            }
+
+            // Artist and composer info from the web (M9, D93).
+            CapsLabel { text: "Artist and composer info" }
+            Label {
+                width: parent.width
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: Library.onlineInfo
+                      ? "On: Artist and Composer pages show a short biography, dates and tags from MusicBrainz and Wikipedia (Last.fm when those have nothing), and a photo. Fetched when a page is opened, kept for 30 days."
+                      : "Off: no requests are made for artist or composer info. What was fetched before stays until you forget it."
+                color: Theme.textSecondary
+            }
+            Row {
+                spacing: 12
+                Pill {
+                    primary: Library.onlineInfo
+                    text: Library.onlineInfo ? "Artist info online: on" : "Artist info online: off"
+                    onClicked: Library.onlineInfo = !Library.onlineInfo
+                }
+                Pill {
+                    id: forgetInfoPill
+                    property bool sure: false
+                    text: sure ? "Really forget it? Click again" : "Forget fetched info and photos"
+                    onClicked: {
+                        if (sure) { sure = false; Library.forgetArtistInfo(); }
+                        else { sure = true; forgetInfoTimer.restart(); }
+                    }
+                    Timer { id: forgetInfoTimer; interval: 4000; onTriggered: forgetInfoPill.sure = false }
+                }
+            }
+            Label {
+                width: parent.width
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: "Photos you chose yourself are never replaced or removed. Wikipedia text is CC BY-SA and is shown with its source. Untested against the real services."
+                color: Theme.textTertiary
+                font.pixelSize: Theme.sizeMeta
+            }
         }
     }
 

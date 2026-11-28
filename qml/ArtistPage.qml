@@ -121,7 +121,7 @@ Item {
 
         header: Item {
             width: list.width
-            height: headRow.height + 8 + 28
+            height: headRow.height + 8 + 28 + (bio.visible ? bio.height + 18 : 0)
             Row {
                 id: headRow
                 y: 8
@@ -193,6 +193,13 @@ Item {
                         }
                     }
                 }
+            }
+            // M9 (SPEC §8c): born / died, tags, a short biography from MusicBrainz + Wikipedia (Last.fm as the fallback), cached.
+            ArtistBio {
+                id: bio
+                y: headRow.y + headRow.height + 18
+                personId: page.person.id || 0
+                personName: page.name
             }
         }
 

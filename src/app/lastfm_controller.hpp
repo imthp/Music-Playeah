@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 
+#include "core/lastfm/discovery.hpp"
 #include "core/lastfm/history_import.hpp"
 #include "core/lastfm/lastfm.hpp"
 #include "core/lastfm/scrobble_queue.hpp"
@@ -65,6 +66,14 @@ class LastfmController : public QObject {
     Q_PROPERTY(QString importSummary READ importSummary NOTIFY importChanged)
     Q_PROPERTY(QString importError READ importError NOTIFY importChanged)
 
+    // Milestone 9 (D95): liked tracks <-> Last.fm loved tracks. Optional, off by default.
+    // On: liking / unliking a library track also loves / unloves it on Last.fm (needs a login).
+    Q_PROPERTY(bool syncLoved READ syncLoved WRITE setSyncLoved NOTIFY lovedChanged)
+    // Loves / unloves waiting to be sent.
+    Q_PROPERTY(int lovedQueued READ lovedQueued NOTIFY lovedChanged)
+    Q_PROPERTY(bool lovedBusy READ lovedBusy NOTIFY lovedChanged)
+    Q_PROPERTY(QString lovedStatus READ lovedStatus NOTIFY lovedChanged)
+
 public:
     explicit LastfmController(QObject* parent = nullptr);
     ~LastfmController() override;
@@ -88,6 +97,11 @@ public:
     QString importText() const { return importText_; }
     QString importSummary() const { return importSummary_; }
     QString importError() const { return importError_; }
+    bool syncLoved() const;
+    void setSyncLoved(bool on);
+    int lovedQueued() const { return lovedQueued_; }
+    bool lovedBusy() const { return lovedImporting_ || lovesFlushing_; }
+    QString lovedStatus() const { return lovedStatus_; }
 
     // The API key and shared secret of the user's own Last.fm API account (last.fm/api/account/create). Keys are
     // letters and digits; anything else is cut. Saving a different key logs out.
@@ -116,9 +130,18 @@ public:
     // Throws away every play read from Last.fm and the import's progress. Plays the app logged itself stay.
     Q_INVOKABLE void forgetImported();
 
+    // ---- Milestone 9
+    // Reads the account's loved tracks (a public list: the API key and a user name are enough) and likes the library tracks that
+    // match. Never removes a like.
+    Q_INVOKABLE void importLoved();
+    // Puts every liked track in the outbox as "loved" and sends them (needs a login).
+    Q_INVOKABLE void sendLikes();
+
 public slots:
     // LibraryController::revisionChanged: the library changed, so plays kept as "not in your library" are matched again soon.
     void libraryChanged();
+    // LibraryController::trackLiked: with syncLoved on, love / unlove it on Last.fm.
+    void trackLikeChanged(qlonglong trackId, bool liked);
     // Player::trackAudible: a library track became the audible one -> "now playing".
     void trackStarted(qlonglong trackId);
     // Player::playFinished (D63): queue it if it counts as a scrobble (shouldScrobble), and send.
@@ -133,6 +156,9 @@ signals:
     void importChanged();
     // The import stored or moved plays: the stats must be read again (main.cpp: LibraryController::lastfmHistoryChanged).
     void historyImported();
+    void lovedChanged();
+    // The loved-tracks import liked library tracks: the likes in the database changed (main.cpp: LibraryController::reloadLikesFromDisk).
+    void lovedImported();
 
 private:
     enum class ImportMode { None, Full, Pull };
@@ -163,6 +189,10 @@ private:
     void endImport(const QString& error);
     void refreshImportSummary();
     void rematchNow();
+    // ---- loved tracks (M9, lastfm_controller_loved.cpp)
+    void flushLoves();
+    void refreshLovedQueued();
+    void requestLovedPage(int page, const QString& user);
     QString apiKey() const;
     QString secret() const;
     QString sessionKey() const;
@@ -199,6 +229,16 @@ private:
     QString importText_;
     QString importSummary_;
     QString importError_;
+
+    std::unique_ptr<core::lastfm::TrackMatcher> lovedMatcher_;
+    int lovedQueued_ = 0;
+    bool lovesFlushing_ = false;
+    bool lovedImporting_ = false;
+    int lovedRead_ = 0;
+    int lovedMatchedNow_ = 0;
+    int lovedNew_ = 0;
+    int lovedUnmatched_ = 0;
+    QString lovedStatus_;
 };
 
 }  // namespace mp::app

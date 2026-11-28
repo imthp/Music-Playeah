@@ -13,6 +13,7 @@
 #include <map>
 #include <set>
 
+#include "core/library/artist_info.hpp"
 #include "core/library/artist_split.hpp"
 #include "core/library/composer_suggest.hpp"
 #include "core/library/musicbrainz.hpp"
@@ -176,6 +177,8 @@ bool LibraryController::clearArtistPhoto(qlonglong artistId) {
         auto s = library_->db().prepare("DELETE FROM image_overrides WHERE kind = 'artist' AND ref_id = ?1");
         s.bind(1, static_cast<std::int64_t>(artistId));
         s.run();
+        // M9 (D94): a photo taken away is not brought back by the next refresh of the online info.
+        library::artistinfo::declinePhoto(library_->db(), artistId);
         dataChanged();
         return true;
     } catch (const std::exception& e) {

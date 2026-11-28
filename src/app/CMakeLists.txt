@@ -19,7 +19,9 @@ qt_add_executable(music_playeah
   library_controller_history.cpp
   library_controller_metadata.cpp
   library_controller_curation.cpp
+  library_controller_discover.cpp
   lastfm_controller.cpp
+  lastfm_controller_loved.cpp
   lastfm_controller.hpp
   library_controller.hpp
   library_util.hpp
@@ -154,6 +156,12 @@ set_source_files_properties(${MP_QML_DIR}/AlbumRow.qml PROPERTIES
   QT_RESOURCE_ALIAS AlbumRow.qml
 )
 
+set_source_files_properties(${MP_QML_DIR}/ArtistBio.qml PROPERTIES
+  QT_RESOURCE_ALIAS ArtistBio.qml
+)
+set_source_files_properties(${MP_QML_DIR}/ForYouPage.qml PROPERTIES
+  QT_RESOURCE_ALIAS ForYouPage.qml
+)
 set_source_files_properties(${MP_QML_DIR}/ArtistPage.qml PROPERTIES
   QT_RESOURCE_ALIAS ArtistPage.qml
 )
@@ -257,6 +265,8 @@ qt_add_qml_module(music_playeah
     ${MP_QML_DIR}/PersonRow.qml
     ${MP_QML_DIR}/AlbumRow.qml
     ${MP_QML_DIR}/ArtistPage.qml
+    ${MP_QML_DIR}/ArtistBio.qml
+    ${MP_QML_DIR}/ForYouPage.qml
     ${MP_QML_DIR}/ComposerPage.qml
     ${MP_QML_DIR}/LikedPage.qml
     ${MP_QML_DIR}/SearchPage.qml

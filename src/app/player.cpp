@@ -154,6 +154,7 @@ Player::Player(QObject* parent)
     settings.beginGroup(QStringLiteral("player"));
     queue_.setShuffle(settings.value(QStringLiteral("shuffle"), false).toBool());
     setRepeatMode(settings.value(QStringLiteral("repeat"), QStringLiteral("off")).toString());
+    autoplay_ = settings.value(QStringLiteral("autoplay"), false).toBool();
 
     pollTimer_.setInterval(100);  // SPEC §4: position updates ~10 per second
     connect(&pollTimer_, &QTimer::timeout, this, &Player::poll);
@@ -266,6 +267,46 @@ void Player::saveModes() const {
     settings.beginGroup(QStringLiteral("player"));
     settings.setValue(QStringLiteral("shuffle"), queue_.shuffle());
     settings.setValue(QStringLiteral("repeat"), repeatMode());
+    settings.setValue(QStringLiteral("autoplay"), autoplay_);
+}
+
+void Player::setAutoplay(bool on) {
+    if (on == autoplay_) {
+        return;
+    }
+    autoplay_ = on;
+    saveModes();
+    emit autoplayChanged();
+    if (on && currentUid_ != 0) {
+        autoplayAskedUid_ = 0;  // turned on while the last track plays: ask now
+        maybeAskAutoplay(currentUid_);
+    }
+}
+
+void Player::maybeAskAutoplay(std::uint64_t uid) {
+    if (!autoplay_ || uid == 0 || autoplayAskedUid_ == uid || recentIds_.isEmpty()) {
+        return;
+    }
+    if (queue_.repeat() != core::playback::RepeatMode::Off || queue_.peekNext()) {
+        return;  // something follows
+    }
+    autoplayAskedUid_ = uid;
+    QVariantList recent;
+    for (const qlonglong id : recentIds_) {
+        recent << id;
+    }
+    emit autoplayWanted(recent, ++autoplayToken_);
+}
+
+void Player::addAutoplay(const QVariantList& items, int token) {
+    if (!autoplay_ || token != autoplayToken_ || items.isEmpty()) {
+        return;
+    }
+    // Something else was queued meanwhile (or repeat was turned on): the user's own choice wins.
+    if (!atEnd_ && (queue_.repeat() != core::playback::RepeatMode::Off || queue_.peekNext())) {
+        return;
+    }
+    addToQueue(items);
 }
 
 // ------------------------------------------------------------------ loading a list
@@ -612,11 +653,17 @@ void Player::handleTrackStarted(std::uint64_t ticket) {
         const qlonglong libraryId = item.value(QStringLiteral("id")).toLongLong();
         tracker_.start(ticket, libraryId, duration, QDateTime::currentSecsSinceEpoch(), known ? status.positionMs : 0);
         if (libraryId > 0) {
+            recentIds_.removeAll(libraryId);
+            recentIds_.prepend(libraryId);
+            while (recentIds_.size() > 5) {
+                recentIds_.removeLast();
+            }
             emit trackAudible(libraryId);
         }
     }
     emit currentChanged();
     refreshNext();  // keeps one track of look-ahead for gapless playback
+    maybeAskAutoplay(uid);  // the last track of the queue is audible: Autoplay (M9) lines up what comes next
 }
 
 void Player::handleStateChanged(PlaybackState state) {

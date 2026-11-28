@@ -69,6 +69,10 @@ class Player : public QObject {
     Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY shuffleChanged)
     // "off", "all" or "one".
     Q_PROPERTY(QString repeatMode READ repeatMode WRITE setRepeatMode NOTIFY repeatChanged)
+    // Milestone 9 (SPEC §9, D20, D92): "Continue with similar music". When on and the queue is about to run out (repeat off),
+    // the player asks for a few library tracks that sound like what was just played (autoplayWanted) and adds what comes back
+    // (addAutoplay), labelled "Autoplay · similar to X". Off by default; remembered.
+    Q_PROPERTY(bool autoplay READ autoplay WRITE setAutoplay NOTIFY autoplayChanged)
 
 public:
     explicit Player(QObject* parent = nullptr);
@@ -101,6 +105,8 @@ public:
     void setShuffle(bool on);
     QString repeatMode() const;
     void setRepeatMode(const QString& mode);
+    bool autoplay() const { return autoplay_; }
+    void setAutoplay(bool on);
 
     // A folder (plays from the first file) or a single file (plays its folder from that file).
     Q_INVOKABLE void openPath(const QString& path);
@@ -131,6 +137,9 @@ public:
     // track now at `before` (`before` = items.length: the end). The queue panel drags a whole work this way.
     Q_INVOKABLE void moveBlockInQueue(int from, int count, int before);
     Q_INVOKABLE void toggleShuffle();
+    // Milestone 9: the answer to autoplayWanted(). `items` are track maps (Library.requestAutoplay builds them, each with an
+    // `autoplayLabel`). Dropped when `token` is not the latest request or the queue is no longer about to end.
+    Q_INVOKABLE void addAutoplay(const QVariantList& items, int token);
     // off -> all -> one -> off
     Q_INVOKABLE void cycleRepeat();
 
@@ -144,6 +153,10 @@ signals:
     void errorTextChanged();
     void shuffleChanged();
     void repeatChanged();
+    void autoplayChanged();
+    // The playing track is the last one of the queue and Autoplay is on: `recentTrackIds` are the library tracks played last,
+    // newest first (at most 5). main.cpp hands this to Library.requestAutoplay and the answer comes back to addAutoplay.
+    void autoplayWanted(const QVariantList& recentTrackIds, int token);
     // A library track stopped being audible after enough of it was heard to count as a play (D63). `startedAt` is
     // Unix seconds, `playedMs` the time heard; `completed` = it reached its end by itself (not skipped or stopped).
     void playFinished(qlonglong trackId, qlonglong startedAt, qlonglong playedMs, bool completed);
@@ -202,6 +215,11 @@ private:
     std::vector<std::uint64_t> badUids_;           // failed to open: skipped as "next"
     int errorStreak_ = 0;
     bool atEnd_ = false;                           // the queue ran out and playback stopped
+    bool autoplay_ = false;
+    int autoplayToken_ = 0;                        // the latest request; an older answer is dropped
+    std::uint64_t autoplayAskedUid_ = 0;           // the last track autoplay was asked for (once per track)
+    QList<qlonglong> recentIds_;                   // library tracks played last, newest first (at most 5)
+    void maybeAskAutoplay(std::uint64_t uid);
     // Cached views for QML, in play order.
     QStringList names_;
     QVariantList items_;
