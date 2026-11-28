@@ -1,5 +1,6 @@
 #include "core/audio/decoder.hpp"
 
+#include "core/audio/dop.hpp"
 #include "core/text.hpp"
 
 #include <algorithm>
@@ -13,6 +14,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
+#include <libavutil/replaygain.h>
 #include <libswresample/swresample.h>
 }
 
@@ -68,6 +70,32 @@ void describeCodec(const AVFormatContext* fmt, const AVCodecParameters* par, Tra
     }
 }
 
+// ReplayGain from the tags FFmpeg exposes (container, then stream: Ogg keeps Vorbis comments on the stream), then from
+// FFmpeg's own parsed side data for whatever is still missing (D108).
+ReplayGainTags readGain(const AVFormatContext* fmt, const AVStream* st) {
+    ReplayGainTags t = readReplayGain([&](const char* key) -> std::optional<std::string> {
+        for (const AVDictionary* dict : {static_cast<const AVDictionary*>(fmt->metadata),
+                                         static_cast<const AVDictionary*>(st->metadata)}) {
+            if (const AVDictionaryEntry* e = av_dict_get(dict, key, nullptr, 0); e != nullptr && e->value != nullptr) {
+                return std::string(e->value);
+            }
+        }
+        return std::nullopt;
+    });
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(60, 31, 100)
+    const AVPacketSideData* sd = av_packet_side_data_get(st->codecpar->coded_side_data, st->codecpar->nb_coded_side_data,
+                                                         AV_PKT_DATA_REPLAYGAIN);
+    if (sd != nullptr && sd->size >= sizeof(AVReplayGain)) {
+        const auto* rg = reinterpret_cast<const AVReplayGain*>(sd->data);
+        if (!t.trackGain && rg->track_gain != INT32_MIN) t.trackGain = rg->track_gain / 100000.0;
+        if (!t.trackPeak && rg->track_peak != 0) t.trackPeak = rg->track_peak / 100000.0;
+        if (!t.albumGain && rg->album_gain != INT32_MIN) t.albumGain = rg->album_gain / 100000.0;
+        if (!t.albumPeak && rg->album_peak != 0) t.albumPeak = rg->album_peak / 100000.0;
+    }
+#endif
+    return t;
+}
+
 }  // namespace
 
 struct Decoder::Impl {
@@ -96,6 +124,10 @@ struct Decoder::Impl {
     std::int64_t skipToPts = AV_NOPTS_VALUE;  // after a seek: drop audio before this
     std::int64_t positionFrames = 0;
     TrackInfo info;
+
+    // DoP mode (D109): packets go straight into the packer, no decoding.
+    std::unique_ptr<DopPacker> dop;
+    std::int64_t dopLimitFrames = 0;  // the file's length in DoP frames (DSF pads its last block); 0 = unknown
 
     ~Impl() {
         swr_free(&swr);
@@ -182,6 +214,22 @@ struct Decoder::Impl {
         if (decoderDone) {
             return false;
         }
+        if (dop) {
+            for (;;) {
+                const int r = av_read_frame(fmt, packet);
+                if (r < 0) {
+                    decoderDone = true;
+                    return false;
+                }
+                if (packet->stream_index == stream && packet->size > 0) {
+                    dop->push(packet->data, static_cast<std::size_t>(packet->size), pending);
+                }
+                av_packet_unref(packet);
+                if (!pending.empty()) {
+                    return true;
+                }
+            }
+        }
         for (;;) {
             int r = avcodec_receive_frame(codec, frame);
             if (r == 0) {
@@ -228,6 +276,12 @@ Decoder::~Decoder() = default;
 
 std::unique_ptr<Decoder> Decoder::open(const std::string& utf8Path, int outRate, int outChannels,
                                        std::string& error) {
+    return open(utf8Path, DecoderOptions{outRate, outChannels, false}, error);
+}
+
+std::unique_ptr<Decoder> Decoder::open(const std::string& utf8Path, const DecoderOptions& options, std::string& error) {
+    const int outRate = options.outRate;
+    const int outChannels = options.outChannels;
     static std::once_flag logOnce;
     std::call_once(logOnce, [] { av_log_set_level(AV_LOG_ERROR); });
 
@@ -305,6 +359,23 @@ std::unique_ptr<Decoder> Decoder::open(const std::string& utf8Path, int outRate,
     } else if (st->duration != AV_NOPTS_VALUE && st->duration > 0) {
         info.durationMs = av_rescale_q(st->duration, st->time_base, AVRational{1, 1000});
     }
+    info.replayGain = readGain(d->fmt, st);
+
+    if (options.dop && info.dsd && info.channels == outChannels && outRate * 16 == info.sampleRate) {
+        DsdLayout layout = DsdLayout::MsbInterleaved;
+        switch (par->codec_id) {
+            case AV_CODEC_ID_DSD_LSBF_PLANAR: layout = DsdLayout::LsbPlanar; break;
+            case AV_CODEC_ID_DSD_MSBF_PLANAR: layout = DsdLayout::MsbPlanar; break;
+            case AV_CODEC_ID_DSD_LSBF: layout = DsdLayout::LsbInterleaved; break;
+            default: layout = DsdLayout::MsbInterleaved; break;
+        }
+        d->dop = std::make_unique<DopPacker>(info.channels, layout);
+        if (st->duration != AV_NOPTS_VALUE && st->duration > 0) {
+            d->dopLimitFrames = av_rescale_q(st->duration, st->time_base, AVRational{1, outRate});
+        } else if (info.durationMs > 0) {
+            d->dopLimitFrames = info.durationMs * outRate / 1000;
+        }
+    }
 
     return std::unique_ptr<Decoder>(new Decoder(std::move(d)));
 }
@@ -313,6 +384,10 @@ const TrackInfo& Decoder::info() const noexcept { return d_->info; }
 int Decoder::outRate() const noexcept { return d_->outRate; }
 int Decoder::outChannels() const noexcept { return d_->outChannels; }
 bool Decoder::finished() const noexcept { return d_->finished; }
+bool Decoder::dop() const noexcept { return d_->dop != nullptr; }
+void Decoder::setDopPhase(bool second) noexcept {
+    if (d_->dop) d_->dop->setPhase(second);
+}
 std::int64_t Decoder::positionFrames() const noexcept { return d_->positionFrames; }
 
 std::int64_t Decoder::remainingMs() const noexcept {
@@ -327,6 +402,14 @@ std::size_t Decoder::read(float* out, std::size_t maxFrames) {
     Impl& d = *d_;
     const auto ch = static_cast<std::size_t>(d.outChannels);
     std::size_t done = 0;
+    if (d.dop && d.dopLimitFrames > 0) {
+        // Stop at the file's real length: DSF fills its last block with padding that is not silence in DSD.
+        const std::int64_t left = std::max<std::int64_t>(0, d.dopLimitFrames - d.positionFrames);
+        if (static_cast<std::int64_t>(maxFrames) >= left) {
+            maxFrames = static_cast<std::size_t>(left);
+            if (left == 0) d.finished = true;
+        }
+    }
     while (done < maxFrames) {
         const std::size_t avail = d.pendingFrames() - d.pendingPos;
         if (avail > 0) {
@@ -344,6 +427,9 @@ std::size_t Decoder::read(float* out, std::size_t maxFrames) {
         }
     }
     d.positionFrames += static_cast<std::int64_t>(done);
+    if (d.dop && d.dopLimitFrames > 0 && d.positionFrames >= d.dopLimitFrames) {
+        d.finished = true;
+    }
     return done;
 }
 
@@ -359,6 +445,9 @@ bool Decoder::seek(std::int64_t ms) {
         return false;
     }
     avcodec_flush_buffers(d.codec);
+    if (d.dop) {
+        d.dop->reset();
+    }
     swr_free(&d.swr);  // rebuilt on the next frame, without old samples in its filter
     d.pending.clear();
     d.pendingPos = 0;

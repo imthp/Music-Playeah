@@ -11,12 +11,13 @@ float volumeToGain(float volume) noexcept {
     return v * v;  // squared (D62): 30 % = -21 dB, 50 % = -12 dB
 }
 
-Renderer::Renderer(FrameRing& ring, int sampleRate, double rampMs, double prerollMs)
+Renderer::Renderer(FrameRing& ring, int sampleRate, double rampMs, double prerollMs, bool passthrough)
     : ring_(ring),
       channels_(ring.channels()),
       rampStep_(static_cast<float>(1.0 / std::max(1.0, rampMs * 0.001 * std::max(sampleRate, 1)))),
       prerollFrames_(std::min(ring.capacityFrames(),
-                              static_cast<std::size_t>(std::max(0.0, prerollMs) * 0.001 * std::max(sampleRate, 1)))) {}
+                              static_cast<std::size_t>(std::max(0.0, prerollMs) * 0.001 * std::max(sampleRate, 1)))),
+      passthrough_(passthrough) {}
 
 void Renderer::requestFlush(std::uint64_t ringPosition) noexcept {
     // Target first, then the sequence number with release, so the callback that sees the new
@@ -47,6 +48,21 @@ void Renderer::render(float* out, std::size_t frames) noexcept {
     }
 
     const bool paused = paused_.load(std::memory_order_relaxed);
+
+    if (passthrough_) {
+        // DoP: never scale. Paused = silence while the position holds.
+        const std::size_t got = paused ? 0 : ring_.read(out, frames);
+        if (got < frames) {
+            std::memset(out + got * channels_, 0, (frames - got) * channels_ * sizeof(float));
+        }
+        if (got > 0) {
+            primed_ = true;
+        }
+        if (got < frames && !paused && primed_ && expecting_.load(std::memory_order_relaxed)) {
+            underruns_.fetch_add(1, std::memory_order_relaxed);
+        }
+        return;
+    }
     const float target = paused ? 0.0f : targetGain_.load(std::memory_order_relaxed);
 
     // While paused, consume only the few frames needed to fade out, then hold position.

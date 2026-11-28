@@ -50,8 +50,11 @@ class Player : public QObject {
     Q_PROPERTY(QVariantList items READ items NOTIFY trackListChanged)
     // The queue after the playing track as a list model (the queue panel); `items` is the whole queue for the code that needs it all.
     Q_PROPERTY(QAbstractItemModel* upNext READ upNext CONSTANT)
-    // Signal path card: lines {label, value} for Source / Resample / Output of the audible track.
-    Q_PROPERTY(QVariantList signalPath READ signalPath NOTIFY currentChanged)
+    // Signal path card: lines {label, value} for Source / ReplayGain / Resample / Output / Result of the audible track.
+    // M11: rebuilt whenever any of it changes (device reopened, volume to or from 100 %, ReplayGain setting).
+    Q_PROPERTY(QVariantList signalPath READ signalPath NOTIFY signalPathChanged)
+    // M11 (SPEC §5): true while nothing alters the samples on their way to the DAC (engine's PathVerdict).
+    Q_PROPERTY(bool bitPerfect READ bitPerfect NOTIFY signalPathChanged)
     Q_PROPERTY(QString badge READ badge NOTIFY currentChanged)
     Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY positionChanged)
     Q_PROPERTY(qint64 durationMs READ durationMs NOTIFY positionChanged)
@@ -63,7 +66,22 @@ class Player : public QObject {
     // Every run starts unmuted.
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY mutedChanged)
     Q_PROPERTY(int underruns READ underruns NOTIFY positionChanged)
-    Q_PROPERTY(QString deviceText READ deviceText CONSTANT)
+    Q_PROPERTY(QString deviceText READ deviceText NOTIFY outputChanged)
+    // ---- M11: output and ReplayGain settings (Settings → Playback), remembered between runs.
+    // Playback devices [{id, name, isDefault}], the system default first; filled by refreshDevices() (in the background).
+    Q_PROPERTY(QVariantList outputDevices READ outputDevices NOTIFY outputDevicesChanged)
+    // The chosen device's id ("" = follow the system default).
+    Q_PROPERTY(QString outputDevice READ outputDevice WRITE setOutputDevice NOTIFY outputChanged)
+    Q_PROPERTY(bool exclusiveAvailable READ exclusiveAvailable CONSTANT)
+    Q_PROPERTY(bool exclusive READ exclusive WRITE setExclusive NOTIFY outputChanged)
+    Q_PROPERTY(bool dop READ dop WRITE setDop NOTIFY outputChanged)
+    // Why the output is not what was asked for ("Exclusive mode not available (…)"), else "".
+    Q_PROPERTY(QString outputNote READ outputNote NOTIFY outputChanged)
+    // "off", "track", "album" or "auto" (album gain unless shuffle is on, D108).
+    Q_PROPERTY(QString replayGain READ replayGain WRITE setReplayGain NOTIFY replayGainChanged)
+    Q_PROPERTY(qreal preampDb READ preampDb WRITE setPreampDb NOTIFY replayGainChanged)
+    Q_PROPERTY(qreal untaggedDb READ untaggedDb WRITE setUntaggedDb NOTIFY replayGainChanged)
+    Q_PROPERTY(bool preventClipping READ preventClipping WRITE setPreventClipping NOTIFY replayGainChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY errorTextChanged)
     // Milestone 5.
     Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY shuffleChanged)
@@ -100,6 +118,26 @@ public:
     Q_INVOKABLE void toggleMute() { setMuted(!muted_); }
     int underruns() const { return static_cast<int>(underruns_); }
     QString deviceText() const { return deviceText_; }
+    bool bitPerfect() const { return bitPerfect_; }
+    QVariantList outputDevices() const { return outputDevices_; }
+    QString outputDevice() const { return QString::fromStdString(output_.deviceId); }
+    void setOutputDevice(const QString& id);
+    bool exclusiveAvailable() const;
+    bool exclusive() const { return output_.exclusive; }
+    void setExclusive(bool on);
+    bool dop() const { return output_.dop; }
+    void setDop(bool on);
+    QString outputNote() const { return outputNote_; }
+    QString replayGain() const;
+    void setReplayGain(const QString& mode);
+    qreal preampDb() const { return rg_.preampDb; }
+    void setPreampDb(qreal db);
+    qreal untaggedDb() const { return rg_.untaggedDb; }
+    void setUntaggedDb(qreal db);
+    bool preventClipping() const { return rg_.preventClipping; }
+    void setPreventClipping(bool on);
+    // Lists the playback devices again (Settings → Playback opens it; also after plugging in a DAC).
+    Q_INVOKABLE void refreshDevices();
     QString errorText() const { return errorText_; }
     bool shuffle() const { return queue_.shuffle(); }
     void setShuffle(bool on);
@@ -154,6 +192,10 @@ signals:
     void shuffleChanged();
     void repeatChanged();
     void autoplayChanged();
+    void signalPathChanged();
+    void outputChanged();
+    void outputDevicesChanged();
+    void replayGainChanged();
     // The playing track is the last one of the queue and Autoplay is on: `recentTrackIds` are the library tracks played last,
     // newest first (at most 5). main.cpp hands this to Library.requestAutoplay and the answer comes back to addAutoplay.
     void autoplayWanted(const QVariantList& recentTrackIds, int token);
@@ -177,6 +219,15 @@ private:
     void handleStateChanged(core::audio::PlaybackState state);
     void handleEndOfQueue();
     void handleError(std::uint64_t ticket, const QString& message);
+    void handleOutputChanged();
+
+    // M11 (player_output.cpp).
+    void loadAudioSettings();
+    void saveAudioSettings() const;
+    void applyOutput();
+    void applyReplayGain();
+    // Rebuilds the signal path card and deviceText from the engine's status; emits only when something changed.
+    void refreshSignalPath(const core::audio::EngineStatus& status);
 
     void poll();
     // Loads a new list into the queue and starts at `start`.
@@ -237,6 +288,13 @@ private:
     QTimer volumeSaveTimer_;  // saves the level once a drag settles, not on every step
     std::uint64_t underruns_ = 0;
     QString deviceText_;
+    core::audio::OutputSettings output_;
+    core::audio::ReplayGainSettings rg_;
+    QVariantList outputDevices_;
+    QString outputNote_;
+    bool bitPerfect_ = false;
+    QString pathKey_;  // what the card was last built from
+    bool listingDevices_ = false;
     QString errorText_;
     core::audio::PlaybackState state_ = core::audio::PlaybackState::Stopped;
     QTimer pollTimer_;

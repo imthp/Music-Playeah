@@ -1,7 +1,7 @@
 import QtQuick
 import MusicPlayeah
 
-// Settings (M10, SPEC §10, D98): three tabs. Appearance (accent colour, match album art, progress bar style, fonts),
+// Settings (M10, SPEC §10, D98): tabs. M11 added Playback (output device, exclusive mode, DoP, ReplayGain; D106–D110). Appearance (accent colour, match album art, progress bar style, fonts),
 // System (media keys and the Windows overlay, tray, Discord status) and Library & services (the earlier page: music
 // folders, metadata, Last.fm, artist info; LibraryTest.qml). Each tab is loaded only while shown.
 Item {
@@ -136,7 +136,7 @@ Item {
     SegmentedControl {
         id: tabs
         anchors { left: heading.left; top: heading.bottom; topMargin: 16 }
-        model: [{ key: "appearance", label: "Appearance" }, { key: "system", label: "System" }, { key: "library", label: "Library & services" }]
+        model: [{ key: "appearance", label: "Appearance" }, { key: "playback", label: "Playback" }, { key: "system", label: "System" }, { key: "library", label: "Library & services" }]
         current: page.tab
         onSelected: (key) => page.tab = key
     }
@@ -144,7 +144,8 @@ Item {
     Loader {
         id: body
         anchors { left: parent.left; right: parent.right; top: tabs.bottom; bottom: parent.bottom; topMargin: 20 }
-        sourceComponent: page.tab === "appearance" ? appearanceTab : page.tab === "system" ? systemTab : libraryTab
+        sourceComponent: page.tab === "appearance" ? appearanceTab : page.tab === "playback" ? playbackTab
+                       : page.tab === "system" ? systemTab : libraryTab
     }
 
     FontPickerDialog {
@@ -426,6 +427,173 @@ Item {
         const out = [];
         for (let i = 0; i < 160; ++i) out.push(0.25 + 0.55 * Math.abs(Math.sin(i * 0.21) * Math.cos(i * 0.047)) + 0.2 * ((i * 37) % 11) / 11);
         return out;
+    }
+
+
+    // ---------------------------------------------------------------- Playback (M11)
+
+    // A dB slider: -12..+12 in half-dB steps, the value written next to it.
+    component DbSlider: Row {
+        id: dbs
+        property real value: 0
+        property string label
+        signal edited(real db)
+        spacing: 14
+        Text {
+            width: 150
+            anchors.verticalCenter: parent.verticalCenter
+            text: dbs.label
+            color: Theme.textPrimary
+            font { family: Theme.fontUi; pixelSize: Theme.sizeBody }
+        }
+        LineSlider {
+            width: Math.min(320, page.contentWidth - 240)
+            anchors.verticalCenter: parent.verticalCenter
+            value: (dbs.value + 12) / 24
+            onMoved: (v) => dbs.edited(Math.round((v * 24 - 12) * 2) / 2)
+            onReleased: (v) => dbs.edited(Math.round((v * 24 - 12) * 2) / 2)
+        }
+        Text {
+            width: 70
+            anchors.verticalCenter: parent.verticalCenter
+            text: (dbs.value > 0 ? "+" : dbs.value < 0 ? "−" : "") + Math.abs(dbs.value).toFixed(1) + " dB"
+            color: Theme.textSecondary
+            font { family: Theme.fontUi; pixelSize: Theme.sizeBody; features: ({ "tnum": 1 }) }
+        }
+    }
+
+    Component {
+        id: playbackTab
+        Item {
+            Component.onCompleted: Player.refreshDevices()
+            Flickable {
+                id: pflick
+                anchors.fill: parent
+                contentHeight: pcol.height + Theme.pagePaddingBottom
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                Column {
+                    id: pcol
+                    x: Theme.pagePaddingSides
+                    spacing: 36
+
+                    Section {
+                        title: "Output device"
+                        Text {
+                            width: page.contentWidth
+                            wrapMode: Text.Wrap
+                            text: Player.deviceText
+                            color: Theme.textSecondary
+                            font { family: Theme.fontUi; pixelSize: Theme.sizeMeta }
+                        }
+                        Column {
+                            width: page.contentWidth
+                            spacing: 2
+                            Repeater {
+                                // "" = follow whatever Windows uses as the default device.
+                                model: [{ id: "", name: "System default", isDefault: false }].concat(Player.outputDevices)
+                                delegate: Rectangle {
+                                    id: devRow
+                                    required property var modelData
+                                    readonly property bool on: Player.outputDevice === modelData.id
+                                    width: page.contentWidth; height: Theme.hitTarget
+                                    radius: 8
+                                    color: devMouse.containsMouse ? Theme.rowHover : "transparent"
+                                    Rectangle {
+                                        id: dot
+                                        anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
+                                        width: 16; height: 16; radius: 8
+                                        color: "transparent"
+                                        border { width: 2; color: devRow.on ? Theme.accent : Theme.borderButton }
+                                        Rectangle { anchors.centerIn: parent; width: 8; height: 8; radius: 4; color: Theme.accent; visible: devRow.on }
+                                    }
+                                    Text {
+                                        anchors { left: dot.right; leftMargin: 14; right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                                        elide: Text.ElideRight
+                                        text: devRow.modelData.name + (devRow.modelData.isDefault ? "  ·  current default" : "")
+                                        color: Theme.textPrimary
+                                        font { family: Theme.fontUi; pixelSize: Theme.sizeBody }
+                                    }
+                                    MouseArea {
+                                        id: devMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: Player.outputDevice = devRow.modelData.id
+                                    }
+                                }
+                            }
+                        }
+                        Pill { text: "Look for devices again"; onClicked: Player.refreshDevices() }
+                    }
+
+                    Section {
+                        title: "Bit-perfect output"
+                        ToggleRow {
+                            width: page.contentWidth
+                            enabled: Player.exclusiveAvailable
+                            text: "Exclusive mode"
+                            caption: Player.exclusiveAvailable
+                                     ? "The DAC gets each track at its own sample rate and bit depth, past the Windows mixer. Other programs are silent while music plays; the device is let go when playback stops. A change of sample rate between tracks leaves a short gap. For bit-perfect sound also keep the volume at 100 % (use your amplifier's volume) and ReplayGain off."
+                                     : "Not available on this system yet."
+                            checked: Player.exclusive
+                            onToggled: (on) => Player.exclusive = on
+                        }
+                        ToggleRow {
+                            width: page.contentWidth
+                            enabled: Player.exclusive
+                            text: "Send DSD to the DAC as DoP"
+                            caption: "Only for DACs that play DSD over PCM (DoP); others turn it into loud noise, so try it at low volume first. Off: DSD is converted to PCM. Volume and ReplayGain do not apply to DoP."
+                            checked: Player.dop
+                            onToggled: (on) => Player.dop = on
+                        }
+                        Caption {
+                            visible: Player.outputNote.length > 0
+                            text: Player.outputNote
+                            color: Theme.accent
+                        }
+                        Caption {
+                            visible: Player.signalPath.length > 0
+                            text: Player.bitPerfect ? "Now playing: bit-perfect."
+                                                    : "Now playing: " + (Player.signalPath.find((l) => l.label === "Result") || { value: "" }).value
+                        }
+                    }
+
+                    Section {
+                        title: "ReplayGain"
+                        SegmentedControl {
+                            model: [{ key: "off", label: "Off" }, { key: "track", label: "Track" }, { key: "album", label: "Album" }, { key: "auto", label: "Auto" }]
+                            current: Player.replayGain
+                            onSelected: (key) => Player.replayGain = key
+                        }
+                        Caption {
+                            text: ({
+                                off: "Files play at their own loudness.",
+                                track: "Every track is brought to the same loudness.",
+                                album: "Albums are brought to the same loudness; the steps between an album's tracks stay as they were mastered.",
+                                auto: "Album gain while a list plays in its order, track gain while shuffle is on."
+                            })[Player.replayGain] + " Uses the REPLAYGAIN_* tags in the files (R128 tags for Opus); nothing is scanned or written."
+                        }
+                        Column {
+                            spacing: 4
+                            visible: Player.replayGain !== "off"
+                            DbSlider { label: "Pre-amp"; value: Player.preampDb; onEdited: (db) => Player.preampDb = db }
+                            DbSlider { label: "Files without tags"; value: Player.untaggedDb; onEdited: (db) => Player.untaggedDb = db }
+                        }
+                        ToggleRow {
+                            width: page.contentWidth
+                            visible: Player.replayGain !== "off"
+                            text: "Prevent clipping"
+                            caption: "Lowers the gain so the file's peak stays under full scale. Without a peak tag, a track is never raised above its own level."
+                            checked: Player.preventClipping
+                            onToggled: (on) => Player.preventClipping = on
+                        }
+                    }
+                }
+            }
+            SmoothScroll { anchors.fill: pflick; flickable: pflick }
+            VScrollBar { flickable: pflick; anchors { right: parent.right; rightMargin: 6; top: pflick.top; bottom: pflick.bottom } }
+        }
     }
 
     // ---------------------------------------------------------------- System

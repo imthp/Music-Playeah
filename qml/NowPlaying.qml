@@ -387,10 +387,29 @@ Rectangle {
                         x: 18; y: 16
                         width: parent.width - 36
                         spacing: 10
-                        Text {
-                            text: "Signal path"
-                            color: Theme.textSecondary
-                            font { family: Theme.fontUi; pixelSize: Theme.sizeCaps; weight: Font.DemiBold; letterSpacing: 0.9; capitalization: Font.AllUppercase }
+                        Row {
+                            spacing: 10
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "Signal path"
+                                color: Theme.textSecondary
+                                font { family: Theme.fontUi; pixelSize: Theme.sizeCaps; weight: Font.DemiBold; letterSpacing: 0.9; capitalization: Font.AllUppercase }
+                            }
+                            // M11: shown only while nothing alters the samples (exclusive, volume 100 %, no ReplayGain, ...).
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: Player.bitPerfect
+                                width: bpLabel.implicitWidth + 16; height: 20; radius: 10
+                                color: "transparent"
+                                border { width: 1; color: Theme.accent }
+                                Text {
+                                    id: bpLabel
+                                    anchors.centerIn: parent
+                                    text: "Bit-perfect"
+                                    color: Theme.accent
+                                    font { family: Theme.fontUi; pixelSize: Theme.sizeMeta; weight: Font.DemiBold }
+                                }
+                            }
                         }
                         Column {
                             width: parent.width
@@ -401,7 +420,7 @@ Rectangle {
                                     required property var modelData
                                     width: pathCol.width
                                     Text { width: 96; text: modelData.label; color: Theme.textSecondary; font { family: Theme.fontUi; pixelSize: Theme.sizeBody - 1 } }
-                                    Text { width: parent.width - 96; text: modelData.value; elide: Text.ElideRight; color: Theme.textPrimary; font { family: Theme.fontUi; pixelSize: Theme.sizeBody - 1 } }
+                                    Text { width: parent.width - 96; text: modelData.value; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight; color: Theme.textPrimary; font { family: Theme.fontUi; pixelSize: Theme.sizeBody - 1 } }
                                 }
                             }
                         }

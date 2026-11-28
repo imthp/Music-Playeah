@@ -14,7 +14,9 @@
 #include <iterator>
 #include <utility>
 
+#include "core/audio/output.hpp"
 #include "core/format.hpp"
+#include "platform/exclusive_output.hpp"
 
 namespace mp::app {
 
@@ -22,43 +24,6 @@ using core::audio::PlaybackState;
 using core::audio::TrackRequest;
 
 namespace {
-
-// Now Playing's signal path card (v1: WASAPI shared, float32, resampled to the device rate; SPEC §5).
-QVariantList describeSignalPath(const core::audio::TrackInfo& info, int outputRate, const std::string& device) {
-    auto line = [](const char* label, const QString& value) {
-        return QVariantMap{{QStringLiteral("label"), QString::fromLatin1(label)}, {QStringLiteral("value"), value}};
-    };
-    const QString khz = QString::fromStdString(core::formatKilohertz(info.sampleRate));
-    const QString outKhz = QString::fromStdString(core::formatKilohertz(outputRate));
-    QStringList source{QString::fromStdString(info.codec)};
-    if (info.dsd) {
-        source << QStringLiteral("DSD%1").arg(info.sampleRate / 44'100);
-    } else {
-        if (info.bitDepth > 0) {
-            source << QStringLiteral("%1-bit").arg(info.bitDepth);
-        } else if (info.bitrateKbps > 0) {
-            source << QStringLiteral("%1 kbps").arg(info.bitrateKbps);
-        }
-        source << khz + QStringLiteral(" kHz");
-    }
-    source << (info.channels == 1 ? QStringLiteral("mono") : info.channels == 2 ? QStringLiteral("stereo")
-                                                                                 : QStringLiteral("%1 channels").arg(info.channels));
-    QString resample;
-    if (info.dsd) {
-        resample = QStringLiteral("DSD → PCM %1 kHz").arg(outKhz);
-    } else if (outputRate > 0 && info.sampleRate != outputRate) {
-        resample = QStringLiteral("%1 → %2 kHz").arg(khz, outKhz);
-    } else {
-        resample = QStringLiteral("None");
-    }
-    return {line("Source", source.join(QStringLiteral(" · "))),
-            line("Resample", resample),
-#ifdef _WIN32
-            line("Output", QString::fromStdString(device) + QStringLiteral(" · WASAPI shared · 32-bit float"))};
-#else
-            line("Output", QString::fromStdString(device) + QStringLiteral(" · shared · 32-bit float"))};
-#endif
-}
 
 const QStringList kAudioPatterns = {"*.flac", "*.mp3", "*.m4a", "*.aac", "*.alac", "*.dsf", "*.dff",
                                     "*.wav",  "*.aif", "*.aiff", "*.ogg", "*.oga", "*.opus", "*.wv", "*.ape"};
@@ -101,6 +66,9 @@ public:
         const QString text = QString::fromStdString(message);
         QMetaObject::invokeMethod(player_, [p = player_, id, text] { p->handleError(id, text); }, Qt::QueuedConnection);
     }
+    void onOutputChanged() override {
+        QMetaObject::invokeMethod(player_, [p = player_] { p->handleOutputChanged(); }, Qt::QueuedConnection);
+    }
 
 private:
     Player* player_;
@@ -139,11 +107,19 @@ Player::Player(QObject* parent)
     volumeSaveTimer_.setSingleShot(true);
     volumeSaveTimer_.setInterval(500);
     connect(&volumeSaveTimer_, &QTimer::timeout, this, &Player::saveVolume);
+    // M11: the device, exclusive mode, DoP and ReplayGain are set before the engine opens anything.
+    loadAudioSettings();
+    engine_->setBackendFactory([](bool exclusive) -> std::unique_ptr<core::audio::OutputBackend> {
+        if (exclusive) {
+            return platform::createExclusiveOutput();
+        }
+        return std::make_unique<core::audio::AudioOutput>();
+    });
+    engine_->setOutput(output_);
+    engine_->setReplayGain(rg_);
     std::string error;
     if (engine_->start(error)) {
-        deviceText_ = QStringLiteral("%1 · %2 kHz shared")
-                          .arg(QString::fromStdString(engine_->deviceName()),
-                               QString::fromStdString(core::formatKilohertz(engine_->outputRate())));
+        refreshSignalPath(engine_->status());
     } else {
         deviceText_ = QStringLiteral("No audio device");
         errorText_ = QString::fromStdString(error);
@@ -643,7 +619,7 @@ void Player::handleTrackStarted(std::uint64_t ticket) {
     const auto status = engine_->status();
     const bool known = status.hasTrack && status.trackId == ticket;
     badge_ = known ? QString::fromStdString(core::formatBadge(status.info)) : QString();
-    signalPath_ = known ? describeSignalPath(status.info, engine_->outputRate(), engine_->deviceName()) : QVariantList{};
+    refreshSignalPath(status);
     if (tracker_.ticket() != ticket) {
         const QVariantMap& item = entries_.value(uid).item;  // empty for folder playback: not tracked
         qint64 duration = item.value(QStringLiteral("durationMs")).toLongLong();
@@ -723,6 +699,7 @@ void Player::poll() {
         state_ = s.state;
         emit stateChanged();
     }
+    refreshSignalPath(s);  // cheap when nothing changed (volume to or from 100 % changes the verdict)
     if (s.positionMs != positionMs_ || s.durationMs != durationMs_ || s.underruns != underruns_) {
         positionMs_ = s.positionMs;
         durationMs_ = s.durationMs;
@@ -783,7 +760,9 @@ TrackRequest Player::request(std::uint64_t uid, std::uint64_t* ticketOut) {
     if (ticketOut) {
         *ticketOut = ticket;
     }
-    return TrackRequest{ticket, entries_.value(uid).path.toUtf8().toStdString()};
+    TrackRequest r{ticket, entries_.value(uid).path.toUtf8().toStdString()};
+    r.albumContext = !queue_.shuffle();  // ReplayGain "Auto": album gain while the list plays in its order (D108)
+    return r;
 }
 
 void Player::finishPlay(bool completed) {

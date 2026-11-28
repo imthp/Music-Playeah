@@ -22,7 +22,12 @@ public:
     // rampMs: how long a full 0 -> 1 gain change takes (pause, resume, seek fade-in, volume).
     // prerollMs: after a flush (new track, seek), wait until this much audio is buffered before
     // starting, so a slow first disk read can't cause a stutter right at the start.
-    Renderer(FrameRing& ring, int sampleRate, double rampMs = 10.0, double prerollMs = 0.0);
+    // passthrough (M11, DoP, D109): the ring holds DSD packed in PCM frames, which any gain change would turn into loud
+    // noise. Then volume and ramps are skipped entirely: samples are copied untouched, pause and flush cut to silence.
+    Renderer(FrameRing& ring, int sampleRate, double rampMs = 10.0, double prerollMs = 0.0, bool passthrough = false);
+    bool passthrough() const noexcept { return passthrough_; }
+    // True when the samples leave exactly as they are in the ring: volume at 100 % and not muted (or passthrough).
+    bool unityGain() const noexcept { return passthrough_ || targetGain_.load(std::memory_order_relaxed) == 1.0f; }
 
     // ---- audio callback ----
     // Fills `frames` interleaved frames. Always fills the whole buffer (silence if needed).
@@ -46,6 +51,7 @@ private:
     std::size_t channels_;
     float rampStep_;  // gain change per frame
     std::size_t prerollFrames_;
+    bool passthrough_;
 
     std::atomic<float> targetGain_{1.0f};
     std::atomic<bool> paused_{false};

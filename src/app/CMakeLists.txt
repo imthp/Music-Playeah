@@ -10,6 +10,7 @@ qt_add_executable(music_playeah
   online_client.cpp
   online_client.hpp
   player.cpp
+  player_output.cpp
   player.hpp
   queue_model.cpp
   queue_model.hpp
@@ -39,7 +40,8 @@ qt_add_executable(music_playeah
 if(WIN32)
   target_sources(music_playeah PRIVATE
     platform/win/window_style_win.cpp
-    platform/win/media_session_win.cpp)
+    platform/win/media_session_win.cpp
+    platform/win/wasapi_exclusive_win.cpp)
   # Icon and version information of the exe (M10, D104).
   set(MP_APP_ICO "${CMAKE_SOURCE_DIR}/assets/icons/app.ico")
   configure_file(platform/win/app.rc.in ${CMAKE_CURRENT_BINARY_DIR}/app.rc @ONLY)
@@ -47,9 +49,10 @@ if(WIN32)
 else()
   target_sources(music_playeah PRIVATE
     platform/generic/window_style_generic.cpp
-    platform/generic/media_session_generic.cpp)
+    platform/generic/media_session_generic.cpp
+    platform/generic/exclusive_output_generic.cpp)
 endif()
-target_sources(music_playeah PRIVATE platform/window_style.hpp platform/media_session.hpp)
+target_sources(music_playeah PRIVATE platform/window_style.hpp platform/media_session.hpp platform/exclusive_output.hpp)
 target_include_directories(music_playeah PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Theme.qml is a singleton: this property must be set in the same directory
@@ -341,7 +344,8 @@ target_link_libraries(music_playeah PRIVATE
 
 if(WIN32)
   # dwmapi: dark title bar. windowsapp: C++/WinRT (media session, M10). shell32: AppUserModelID.
-  target_link_libraries(music_playeah PRIVATE dwmapi windowsapp shell32)
+  # ole32 + avrt: WASAPI exclusive output and its "Pro Audio" thread priority (M11).
+  target_link_libraries(music_playeah PRIVATE dwmapi windowsapp shell32 ole32 avrt)
 
   # Copy Qt's DLLs and plugins next to the exe so it runs straight from the build folder.
   find_program(MP_WINDEPLOYQT windeployqt

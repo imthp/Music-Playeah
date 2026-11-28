@@ -89,6 +89,15 @@ add_library(mp_core STATIC
   audio/engine.hpp
   audio/waveform.cpp
   audio/waveform.hpp
+  audio/sample_format.cpp
+  audio/sample_format.hpp
+  audio/output_backend.hpp
+  audio/replaygain.cpp
+  audio/replaygain.hpp
+  audio/dop.cpp
+  audio/dop.hpp
+  audio/signal_path.cpp
+  audio/signal_path.hpp
   appearance/color.cpp
   appearance/color.hpp
   discord/discord_ipc.cpp
