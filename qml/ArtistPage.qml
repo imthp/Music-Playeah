@@ -197,6 +197,7 @@ Item {
             // M9 (SPEC §8c): born / died, tags, a short biography from MusicBrainz + Wikipedia (Last.fm as the fallback), cached.
             ArtistBio {
                 id: bio
+                view: list
                 y: headRow.y + headRow.height + 18
                 personId: page.person.id || 0
                 personName: page.name

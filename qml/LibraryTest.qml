@@ -114,6 +114,18 @@ Item {
 
     // ---------------------------------------------------------------- content
 
+    // The page grew past the window (Last.fm, loved tracks, artist info...) and ran over the footer: it scrolls now. The
+    // problems list below keeps a few rows of its own when there are problems to show.
+    Flickable {
+        id: scroller
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: Math.min(contentHeight, Math.max(120, page.height - footer.height - 20 - (Library.problems.length > 0 ? 90 : 0)))
+        contentWidth: width
+        contentHeight: top.height + 2 * page.pad
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+
     Column {
         id: top
         anchors { left: parent.left; right: parent.right; top: parent.top; margins: page.pad }
@@ -422,6 +434,39 @@ Item {
                     Timer { id: forgetTimer; interval: 4000; onTriggered: forgetPill.sure = false }
                 }
             }
+            // Whether History & Stats counts it (moved here from the stats page).
+            Item {
+                visible: Library.externalPlays > 0
+                width: extRow.width; height: Math.max(extRow.height, Theme.hitTarget)
+                MouseArea {
+                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                    onClicked: Library.includeExternal = !Library.includeExternal
+                }
+                Row {
+                    id: extRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 10
+                    Rectangle {
+                        width: 34; height: 20; radius: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: Library.includeExternal ? Theme.accent : Theme.surfaceCard
+                        border { width: 1; color: Library.includeExternal ? Theme.accent : Theme.borderButton }
+                        Rectangle {
+                            width: 14; height: 14; radius: 7; y: 3
+                            x: Library.includeExternal ? parent.width - width - 3 : 3
+                            color: Library.includeExternal ? Theme.textOnAccent : Theme.textSecondary
+                            Behavior on x { NumberAnimation { duration: 120 } }
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Count listening outside this app in History & Stats · " + Number(Library.externalPlays).toLocaleString(Qt.locale(), "f", 0)
+                              + (Library.externalPlays === 1 ? " play" : " plays") + " from Last.fm"
+                        color: Theme.textSecondary
+                        font { family: Theme.fontFamily; pixelSize: Theme.sizeBody - 1 }
+                    }
+                }
+            }
             Label {
                 width: parent.width
                 visible: Lastfm.importError.length > 0
@@ -521,10 +566,13 @@ Item {
         }
     }
 
+    }
+    VScrollBar { flickable: scroller; anchors { left: scroller.right; leftMargin: -page.pad; top: scroller.top; bottom: scroller.bottom } }
+
     // Unavailable folders, unreadable files, scan errors
     ListView {
         id: problems
-        anchors { left: parent.left; right: parent.right; top: top.bottom; bottom: footer.top; leftMargin: page.pad; rightMargin: page.pad; topMargin: 12; bottomMargin: 8 }
+        anchors { left: parent.left; right: parent.right; top: scroller.bottom; bottom: footer.top; leftMargin: page.pad; rightMargin: page.pad; topMargin: 12; bottomMargin: 8 }
         clip: true
         spacing: 4
         model: Library.problems
