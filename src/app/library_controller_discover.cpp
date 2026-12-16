@@ -119,6 +119,20 @@ QVariantMap LibraryController::artistInfo(qlonglong artistId) {
         out.insert(QStringLiteral("license"), fromUtf8(stored->license));
         out.insert(QStringLiteral("isGroup"), stored->isGroup);
         out.insert(QStringLiteral("fetchedAt"), static_cast<qlonglong>(stored->fetchedAt));
+        // Where the picture on the page came from, only while it is the downloaded one (the user's own photo needs no credit).
+        if (!stored->photoUrl.empty()) {
+            auto s = library_->db().prepare("SELECT source FROM image_overrides WHERE kind = 'artist' AND ref_id = ?1");
+            s.bind(1, static_cast<std::int64_t>(artistId));
+            if (s.step() && s.getText(0) == "online") {
+                if (stored->photoUrl.find("dzcdn.net") != std::string::npos) {
+                    out.insert(QStringLiteral("photoCredit"), QStringLiteral("Photo: Deezer"));
+                    out.insert(QStringLiteral("photoCreditUrl"), QStringLiteral("https://www.deezer.com/"));
+                } else if (stored->photoUrl.find("wikimedia.org") != std::string::npos) {
+                    out.insert(QStringLiteral("photoCredit"), QStringLiteral("Photo: Wikipedia"));
+                    out.insert(QStringLiteral("photoCreditUrl"), fromUtf8(stored->sourceUrl));
+                }
+            }
+        }
     } catch (const std::exception& e) {
         setError(QString::fromUtf8(e.what()));
     }
@@ -137,7 +151,8 @@ void LibraryController::requestArtistInfo(qlonglong artistId, const QString& nam
         }
         infoLoading_.insert(artistId);
         emit artistInfoChanged(artistId);
-        auto fetch = std::make_shared<info::Fetch>(utf8(name.trimmed()), stored ? stored->mbid : std::string(), utf8(lastfmKey()));
+        auto fetch = std::make_shared<info::Fetch>(utf8(name.trimmed()), stored ? stored->mbid : std::string(), utf8(lastfmKey()), false,
+                                                    /*deezerPhoto=*/true);
         stepArtistInfo(artistId, fetch);
     } catch (const std::exception& e) {
         infoLoading_.remove(artistId);
@@ -201,7 +216,8 @@ void LibraryController::finishArtistInfo(qlonglong artistId, const core::library
             return;
         }
         QPointer<LibraryController> self(this);
-        online_->getBytes(QStringLiteral("wikimedia"), QUrl(QString::fromStdString(result.photoUrl)),
+        const bool fromDeezer = result.photoUrl.find("dzcdn.net") != std::string::npos;
+        online_->getBytes(fromDeezer ? QStringLiteral("deezer") : QStringLiteral("wikimedia"), QUrl(QString::fromStdString(result.photoUrl)),
                           [self, artistId, done](const OnlineClient::Reply& reply) {
                               if (!self) return;
                               if (reply.ok) {

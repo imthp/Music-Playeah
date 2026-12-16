@@ -114,6 +114,18 @@ Item {
 
     // ---------------------------------------------------------------- content
 
+    // The page grew past the window (Last.fm, loved tracks, artist info...) and ran over the footer: it scrolls now. The
+    // problems list below keeps a few rows of its own when there are problems to show.
+    Flickable {
+        id: scroller
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: Math.min(contentHeight, Math.max(120, page.height - footer.height - 20 - (Library.problems.length > 0 ? 90 : 0)))
+        contentWidth: width
+        contentHeight: top.height + 2 * page.pad
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+
     Column {
         id: top
         anchors { left: parent.left; right: parent.right; top: parent.top; margins: page.pad }
@@ -554,10 +566,13 @@ Item {
         }
     }
 
+    }
+    VScrollBar { flickable: scroller; anchors { left: scroller.right; leftMargin: -page.pad; top: scroller.top; bottom: scroller.bottom } }
+
     // Unavailable folders, unreadable files, scan errors
     ListView {
         id: problems
-        anchors { left: parent.left; right: parent.right; top: top.bottom; bottom: footer.top; leftMargin: page.pad; rightMargin: page.pad; topMargin: 12; bottomMargin: 8 }
+        anchors { left: parent.left; right: parent.right; top: scroller.bottom; bottom: footer.top; leftMargin: page.pad; rightMargin: page.pad; topMargin: 12; bottomMargin: 8 }
         clip: true
         spacing: 4
         model: Library.problems

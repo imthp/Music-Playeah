@@ -14,7 +14,8 @@ namespace mp::core::library::artistinfo {
 //
 // Sources, in order: MusicBrainz (the artist, its life span and places, and the link to Wikidata / Wikipedia), Wikidata
 // (which Wikipedia page that is), Wikipedia's summary (text and picture). If any step finds nothing, Last.fm's bio is the
-// fallback (needs the user's API key). Qt-free: `Fetch` is a small state machine that says which request to make next and
+// fallback (needs the user's API key). When none of them has a picture, Deezer's public artist search is asked for one
+// (an exact name match only; the app shows "Photo: Deezer" next to it). Qt-free: `Fetch` is a small state machine that says which request to make next and
 // is fed the answers, so the whole chain is tested without a network; the app (LibraryController) sends the requests and
 // keeps the answers in the same HTTP cache as the other online services.
 //
@@ -53,6 +54,11 @@ std::string mbSearchUrl(std::string_view name);
 std::string mbLookupUrl(std::string_view mbid);
 std::string wikidataUrl(std::string_view qid);
 std::string wikipediaSummaryUrl(std::string_view title, std::string_view lang = "en");
+std::string deezerSearchUrl(std::string_view name);
+
+// Deezer's artist search answer -> the picture URL (500 px) of the artist whose name is exactly `name` (D90 folding; the most
+// fans wins when several share it), "" when there is none or Deezer only has its grey placeholder.
+std::string chooseDeezerPhoto(std::string_view searchJson, std::string_view name);
 
 // The artist MusicBrainz means by `name`: an entry whose name, sort name ("Bach, Johann Sebastian") or alias matches it (case,
 // accents' folding and punctuation as in D90), best score first; or, for a name of two words or more, a clear winner (score >= 95
@@ -78,6 +84,7 @@ struct Summary {
     std::string text;
     std::string pageUrl;
     std::string imageUrl;  // "" = none
+    int originalWidth = 0;  // width of the full-size picture (0 = unknown): a thumbnail may not be larger
     bool disambiguation = false;
 };
 std::optional<Summary> parseWikipediaSummary(std::string_view json);
@@ -85,7 +92,7 @@ std::optional<Summary> parseWikipediaSummary(std::string_view json);
 // ---- The chain ------------------------------------------------------------------------------------------------------------
 
 struct Request {
-    std::string service;  // "musicbrainz", "wikidata", "wikipedia" or "lastfm": the lane to send it on
+    std::string service;  // "musicbrainz", "wikidata", "wikipedia", "lastfm" or "deezer": the lane to send it on
     std::string url;
     std::int64_t ttlSeconds = 0;  // how long the answer may be cached
 };
@@ -93,8 +100,9 @@ struct Request {
 class Fetch {
 public:
     // `name`: as the library spells it. `mbid`: already known (skips the search), "" otherwise. `lastfmKey`: the user's API key,
-    // "" = no Last.fm fallback. `lastfmOnly`: skip the other sources.
-    Fetch(std::string name, std::string mbid, std::string lastfmKey, bool lastfmOnly = false);
+    // "" = no Last.fm fallback. `lastfmOnly`: skip the other sources. `deezerPhoto`: ask Deezer for a picture when no other
+    // source gave one (a failed Deezer request never makes the result incomplete: the text is worth keeping).
+    Fetch(std::string name, std::string mbid, std::string lastfmKey, bool lastfmOnly = false, bool deezerPhoto = false);
 
     // The request to send now; nullopt when the chain is finished.
     std::optional<Request> next() const;
@@ -110,8 +118,9 @@ public:
     const Info& result() const { return info_; }
 
 private:
-    enum class Step { Search, Lookup, Wikidata, Summary, LastFm, Done };
+    enum class Step { Search, Lookup, Wikidata, Summary, LastFm, Deezer, Done };
     void toLastFmOrDone();
+    void toPhotoOrDone();
     void finishWithWikipediaText(const Summary& s);
 
     std::string name_;
@@ -121,6 +130,8 @@ private:
     Facts facts_;
     bool haveFacts_ = false;
     bool temporary_ = false;
+    bool lastfmOnly_ = false;
+    bool deezerPhoto_ = false;
     std::string wikipediaTitle_;
     std::string wikidataId_;
 };
