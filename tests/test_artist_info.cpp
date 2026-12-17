@@ -55,6 +55,7 @@ const char* kWikidata = R"({"entities":{"Q1339":{"type":"item","id":"Q1339","sit
 const char* kSummaryBach = R"({"type":"standard","title":"Johann Sebastian Bach",
   "extract":"Johann Sebastian Bach was a German composer of the Baroque period.",
   "thumbnail":{"source":"https://upload.wikimedia.org/wikipedia/commons/thumb/6/6a/Bach.jpg/320px-Bach.jpg","width":320,"height":400},
+  "originalimage":{"source":"https://upload.wikimedia.org/wikipedia/commons/6/6a/Bach.jpg","width":2000,"height":2500},
   "content_urls":{"desktop":{"page":"https://en.wikipedia.org/wiki/Johann_Sebastian_Bach"}}})";
 
 }  // namespace
@@ -198,7 +199,7 @@ TEST_CASE("artist info: the whole chain MusicBrainz -> Wikidata -> Wikipedia", "
     CHECK(i.died == "28 July 1750");
     CHECK(i.bornPlace == "Eisenach");
     CHECK(i.mbid == "24f1766e");
-    CHECK(i.photoUrl.find("640px-Bach.jpg") != std::string::npos);
+    CHECK(i.photoUrl.find("/500px-Bach.jpg") != std::string::npos);  // a step Wikimedia serves, not 640
     CHECK_FALSE(i.isGroup);
     CHECK_FALSE(i.empty());
 }
@@ -377,4 +378,96 @@ TEST_CASE("artist info: deleting an artist removes its info", "[artistinfo]") {
     t.db->exec("DELETE FROM artists WHERE id = 2");
     CHECK_FALSE(load(*t.db, 2).has_value());
     CHECK(Database::latestVersion() >= 14);
+}
+
+// ---- Deezer pictures (only when nobody else had one) ---------------------------------------------------------------------
+
+namespace {
+const char* kDeezerHalden = R"({"data":[
+  {"id":1,"name":"Haldenn","nb_fan":900000,"picture_big":"https://cdn-images.dzcdn.net/images/artist/aaa/500x500-000000-80-0-0.jpg"},
+  {"id":2,"name":"Halden","nb_fan":120,"picture_big":"https://cdn-images.dzcdn.net/images/artist/bbb/500x500-000000-80-0-0.jpg"},
+  {"id":3,"name":"HALDEN","nb_fan":5000,"picture_big":"https://cdn-images.dzcdn.net/images/artist/ccc/500x500-000000-80-0-0.jpg"},
+  {"id":4,"name":"Halden","nb_fan":99999,"picture_big":"https://cdn-images.dzcdn.net/images/artist//500x500-000000-80-0-0.jpg"}],"total":4})";
+}  // namespace
+
+TEST_CASE("artist info: Deezer search URL and the picture it names", "[artistinfo][deezer]") {
+    CHECK(deezerSearchUrl("Joe Hisaishi") == "https://api.deezer.com/search/artist?q=Joe%20Hisaishi&limit=5");
+    // Exact names only, the one with most fans, and never Deezer's empty-hash placeholder.
+    CHECK(chooseDeezerPhoto(kDeezerHalden, "Halden") == "https://cdn-images.dzcdn.net/images/artist/ccc/500x500-000000-80-0-0.jpg");
+    CHECK(chooseDeezerPhoto(kDeezerHalden, "Someone Else").empty());
+    CHECK(chooseDeezerPhoto(R"({"data":[]})", "Halden").empty());
+    CHECK(chooseDeezerPhoto(R"({"error":{"type":"Exception","code":4}})", "Halden").empty());
+    CHECK(chooseDeezerPhoto("not json", "Halden").empty());
+    CHECK(chooseDeezerPhoto(R"({"data":[{"name":"Halden","picture_xl":"https://cdn-images.dzcdn.net/images/artist/xyz/1000x1000-000000-80-0-0.jpg"}]})", "Halden")
+          == "https://cdn-images.dzcdn.net/images/artist/xyz/1000x1000-000000-80-0-0.jpg");
+}
+
+TEST_CASE("artist info: Deezer is asked only when no other source had a picture", "[artistinfo][deezer]") {
+    SECTION("Wikipedia has a picture: Deezer is not asked") {
+        Fetch f("Johann Sebastian Bach", "24f1766e", "", false, true);
+        f.accept(kLookupBach);
+        f.accept(kWikidata);
+        f.accept(kSummaryBach);
+        CHECK(f.finished());
+        CHECK(f.result().photoUrl.find("wikimedia.org") != std::string::npos);
+    }
+    SECTION("Wikipedia text without a picture: Deezer fills it in") {
+        Fetch f("Halden", "g", "", false, true);
+        f.accept(R"j({"id":"g","name":"Halden","type":"Group","relations":[{"type":"wikipedia","url":{"resource":"https://en.wikipedia.org/wiki/Halden_(band)"}}]})j");
+        f.accept(R"j({"title":"Halden (band)","extract":"Halden are a Norwegian band."})j");
+        auto r = f.next();
+        REQUIRE(r.has_value());
+        CHECK(r->service == "deezer");
+        CHECK(r->url == deezerSearchUrl("Halden"));
+        f.accept(kDeezerHalden);
+        CHECK(f.finished());
+        CHECK(f.complete());
+        CHECK(f.result().summary == "Halden are a Norwegian band.");
+        CHECK(f.result().photoUrl.find("/ccc/") != std::string::npos);
+    }
+    SECTION("nothing anywhere else: Deezer still gets a try, after Last.fm") {
+        Fetch f("Halden", "", "K", false, true);
+        f.accept(R"({"artists":[]})");
+        CHECK(f.next()->service == "lastfm");
+        f.accept(R"({"artist":{"name":"Halden","url":"https://www.last.fm/music/Halden","bio":{"summary":"A duo."}}})");
+        REQUIRE(f.next().has_value());
+        CHECK(f.next()->service == "deezer");
+        f.accept(kDeezerHalden);
+        CHECK(f.finished());
+        CHECK(f.result().source == "lastfm");
+        CHECK_FALSE(f.result().photoUrl.empty());
+    }
+    SECTION("a failed Deezer request keeps the text and is not a temporary failure") {
+        Fetch f("Halden", "g", "", false, true);
+        f.accept(R"j({"id":"g","name":"Halden","relations":[{"type":"wikipedia","url":{"resource":"https://en.wikipedia.org/wiki/Halden_(band)"}}]})j");
+        f.accept(R"j({"title":"Halden (band)","extract":"Halden are a Norwegian band."})j");
+        REQUIRE(f.next().has_value());
+        f.fail(503);
+        CHECK(f.finished());
+        CHECK(f.complete());
+        CHECK(f.result().summary == "Halden are a Norwegian band.");
+        CHECK(f.result().photoUrl.empty());
+    }
+    SECTION("off by default and never in Last.fm-only mode") {
+        Fetch off("Halden", "g", "", false);
+        off.accept(R"({"id":"g","name":"Halden"})");
+        CHECK(off.finished());
+        Fetch only("Halden", "", "K", true, true);
+        only.accept(R"({"artist":{"name":"Halden","bio":{"summary":"A duo."}}})");
+        CHECK(only.finished());
+    }
+}
+
+TEST_CASE("artist info: a small original keeps the thumbnail it came with", "[artistinfo]") {
+    // Wikimedia refuses a thumbnail wider than the original, so a 300 px picture must not be asked for at 500.
+    const auto s = parseWikipediaSummary(R"({"title":"X","extract":"x",
+        "thumbnail":{"source":"https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/X.jpg/250px-X.jpg","width":250,"height":300},
+        "originalimage":{"source":"https://upload.wikimedia.org/wikipedia/commons/a/ab/X.jpg","width":300,"height":360}})");
+    REQUIRE(s.has_value());
+    CHECK(s->originalWidth == 300);
+    Fetch f("X", "m", "");
+    f.accept(R"({"id":"m","name":"X","relations":[{"type":"wikipedia","url":{"resource":"https://en.wikipedia.org/wiki/X"}}]})");
+    f.accept(R"({"title":"X","extract":"x","thumbnail":{"source":"https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/X.jpg/250px-X.jpg"},
+        "originalimage":{"source":"https://upload.wikimedia.org/wikipedia/commons/a/ab/X.jpg","width":300}})");
+    CHECK(f.result().photoUrl.find("/250px-X.jpg") != std::string::npos);
 }

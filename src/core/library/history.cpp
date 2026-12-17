@@ -16,11 +16,18 @@ using lastfm::artistKey;
 using lastfm::matchKey;
 using lastfm::kUnknownDurationS;
 
+// The cover of an external play: Last.fm's picture, else the Cover Art Archive's front cover of the release Last.fm named
+// (Last.fm has no picture for many releases, notably classical ones, but often knows their MusicBrainz id). A release
+// without a cover there simply shows the blank tile.
+const std::string kExternalCover =
+    "CASE WHEN image_url <> '' THEN image_url WHEN album_mbid <> '' THEN "
+    "'https://coverartarchive.org/release/' || album_mbid || '/front-250' ELSE '' END";
 // What a period query sees of the external plays (M8b), under the same names as `plays` so {P} fits both.
 // An external play with no known length counts as 3.5 minutes.
 const std::string kExternal =
     "(SELECT id, played_at AS started_at, COALESCE(duration_s, " + std::to_string(kUnknownDurationS) +
-    ") * 1000 AS played_ms, artist, artist_key, title, title_key, album, album_key, image_url FROM external_plays)";
+    ") * 1000 AS played_ms, artist, artist_key, title, title_key, album, album_key, " + kExternalCover +
+    " AS image_url FROM external_plays)";
 // Plays and external plays together, for the queries that only look at when and for how long.
 const std::string kEvents =
     "(SELECT started_at, played_ms, completed FROM plays UNION ALL SELECT played_at, COALESCE(duration_s, " +
@@ -87,7 +94,7 @@ std::vector<HistoryRow> History::recent(int limit, std::optional<std::pair<std::
         sql += "UNION ALL SELECT e.id + " + std::to_string(kExternalPlayIdBase) +
                ", 0, e.played_at, COALESCE(e.duration_s, " + std::to_string(kUnknownDurationS) +
                ") * 1000, 1, e.title, e.artist, e.album, 0, '', COALESCE(e.duration_s, " + std::to_string(kUnknownDurationS) +
-               ") * 1000, 0, 0, 1, e.image_url FROM external_plays e ";
+               ") * 1000, 0, 0, 1, " + kExternalCover + " FROM external_plays e ";
     }
     sql += ") ";
     if (before) {
@@ -258,6 +265,22 @@ std::array<std::int64_t, 24> History::listeningByHour(const Period& p) {
         const std::int64_t hour = s.getInt(0);
         if (hour >= 0 && hour < 24) {
             out[static_cast<std::size_t>(hour)] = s.getInt(1);
+        }
+    }
+    return out;
+}
+
+std::array<std::int64_t, 7> History::listeningByWeekday(const Period& p) {
+    std::array<std::int64_t, 7> out{};
+    // %w: 0 = Sunday; moved so the week starts on Monday.
+    Statement s = prepareFor(p,
+        "SELECT (CAST(strftime('%w', p.started_at, 'unixepoch', ?3) AS INTEGER) + 6) % 7, SUM(p.played_ms) FROM " + events() + " p "
+        "WHERE {P} GROUP BY 1");
+    s.bind(3, dayModifier_);
+    while (s.step()) {
+        const std::int64_t day = s.getInt(0);
+        if (day >= 0 && day < 7) {
+            out[static_cast<std::size_t>(day)] = s.getInt(1);
         }
     }
     return out;
@@ -493,6 +516,18 @@ std::vector<RankedWork> History::topWorks(const Period& p, int limit) {
     s.bind(3, limit);
     while (s.step()) {
         out.push_back({s.getInt(0), s.getText(1), s.getText(2), s.getText(3), s.getInt(4), s.getInt(5), s.getInt(6)});
+    }
+    // Each work's most heard recording in the period (a handful of works: one small query each).
+    for (auto& w : out) {
+        Statement a = prepareFor(p,
+            "SELECT al.id, COALESCE(o.image_hash, al.art_hash, '') FROM plays p JOIN v_tracks t ON t.id = p.track_id "
+            "JOIN albums al ON al.id = t.album_id LEFT JOIN image_overrides o ON o.kind = 'album' AND o.ref_id = al.id "
+            "WHERE {P} AND t.work_id = ?4 GROUP BY al.id ORDER BY COUNT(*) DESC, SUM(p.played_ms) DESC, al.id LIMIT 1");
+        a.bind(4, w.id);
+        if (a.step()) {
+            w.albumId = a.getInt(0);
+            w.artHash = a.getText(1);
+        }
     }
     return out;
 }

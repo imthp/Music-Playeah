@@ -11,6 +11,16 @@ Item {
     property string personName: ""
     property var info: ({})
     property bool expanded: false
+    // The page's ListView (the bio lives in its header). A header that grows moves the list origin up, so without
+    // this the text under "Read more" slid away; the toggle now keeps the view's distance from the origin (the bio stays put).
+    property Item view: null
+    property real keepOffset: -1
+    function toggle() {
+        if (view) keepOffset = view.contentY - view.originY;
+        expanded = !expanded;
+        keepTimer.restart();
+    }
+    Timer { id: keepTimer; interval: 400; onTriggered: bio.keepOffset = -1 }   // the list lays out a frame later
 
     readonly property bool has: info.has === true
     readonly property bool loading: info.loading === true
@@ -21,7 +31,7 @@ Item {
         if (info.died) parts.push((group ? "Disbanded " : "Died ") + info.died + (info.diedPlace ? ", " + info.diedPlace : ""));
         return parts.join("  ·  ");
     }
-    readonly property string tagLine: (info.tags || []).join("  ·  ")
+    readonly property string tagLine: (info.tags || []).map(t => t.length > 0 ? t.charAt(0).toUpperCase() + t.slice(1) : t).join("  ·  ")
 
     visible: has || loading
     width: parent ? parent.width : 400
@@ -34,6 +44,13 @@ Item {
     onPersonNameChanged: ask()
     Component.onCompleted: { reload(); ask(); }
     Connections {
+        target: bio.view
+        enabled: bio.view !== null
+        function onOriginYChanged() {
+            if (bio.keepOffset >= 0) bio.view.contentY = bio.view.originY + bio.keepOffset;
+        }
+    }
+    Connections {
         target: Library
         function onArtistInfoChanged(id) { if (id === 0 || id === bio.personId) bio.reload(); }
         function onOnlineInfoChanged() { bio.reload(); bio.ask(); }
@@ -42,7 +59,7 @@ Item {
     Column {
         id: column
         width: parent.width
-        spacing: 8
+        spacing: 12
 
         Text {
             visible: bio.loading && !bio.has
@@ -73,20 +90,22 @@ Item {
             wrapMode: Text.WordWrap
             maximumLineCount: bio.expanded ? 1000 : 4
             elide: Text.ElideRight
-            lineHeight: 1.3
-            text: info.summary || ""
+            lineHeight: 1.45
+            // Wikipedia drops the native-script / pronunciation brackets and leaves "Name , known": close the gap.
+            text: (info.summary || "").replace(/\s+([,.;:])/g, "$1")
             color: Theme.textSecondary
             font { family: Theme.fontUi; pixelSize: Theme.sizeBody }
             // Qt reports `truncated` only after layout: the toggle appears when four lines are not enough.
         }
         Row {
-            visible: summary.visible
+            visible: summary.visible || (info.photoCredit || "").length > 0
+            topPadding: 2
             spacing: 14
             LinkText {
                 visible: summary.truncated || bio.expanded
                 size: Theme.sizeBody - 1
                 text: bio.expanded ? "Show less" : "Read more"
-                onClicked: bio.expanded = !bio.expanded
+                onClicked: bio.toggle()
             }
             // CC BY-SA asks for the source to be named, with a link (SPEC §8c).
             Text {
@@ -102,6 +121,21 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: Qt.openUrlExternally(info.sourceUrl)
+                }
+            }
+            // The picture's source (Deezer or Wikipedia), when the page shows a downloaded photo.
+            Text {
+                visible: (info.photoCredit || "").length > 0
+                text: info.photoCredit || ""
+                color: creditMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary
+                font { family: Theme.fontUi; pixelSize: Theme.sizeMeta + 1; underline: creditMouse.containsMouse }
+                MouseArea {
+                    id: creditMouse
+                    anchors.fill: parent
+                    enabled: (info.photoCreditUrl || "").length > 0
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: Qt.openUrlExternally(info.photoCreditUrl)
                 }
             }
         }

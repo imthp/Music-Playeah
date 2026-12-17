@@ -317,6 +317,9 @@ qt_add_qml_module(music_playeah
     ${MP_QML_DIR}/ComposerDialog.qml
     ${MP_QML_DIR}/WorkPickerDialog.qml
     ${MP_QML_DIR}/SettingsPage.qml
+    ${MP_QML_DIR}/ToggleRow.qml
+    ${MP_QML_DIR}/FontPickerDialog.qml
+    ${MP_QML_DIR}/WaveformBars.qml
 )
 
 qt_add_resources(music_playeah "icons"

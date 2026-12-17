@@ -262,6 +262,7 @@ Item {
                 height: bio.visible ? bio.height + 18 : 0
                 ArtistBio {
                     id: bio
+                view: list
                     y: 18
                     personId: page.person.id || 0
                     personName: page.person.name || page.name

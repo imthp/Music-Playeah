@@ -190,6 +190,39 @@ std::string wikipediaSummaryUrl(std::string_view title, std::string_view lang) {
     return "https://" + std::string(lang) + ".wikipedia.org/api/rest_v1/page/summary/" + lastfm::urlEncode(t);
 }
 
+std::string deezerSearchUrl(std::string_view name) {
+    return "https://api.deezer.com/search/artist?q=" + lastfm::urlEncode(name) + "&limit=5";
+}
+
+std::string chooseDeezerPhoto(std::string_view searchJson, std::string_view name) {
+    const json root = parseObject(searchJson);
+    const auto list = root.find("data");
+    if (!root.is_object() || list == root.end() || !list->is_array()) {
+        return {};
+    }
+    std::string best;
+    double bestFans = -1;
+    for (const auto& a : *list) {
+        if (!sameName(stringOf(a, "name"), name)) {
+            continue;
+        }
+        std::string url = stringOf(a, "picture_big");
+        if (url.empty()) {
+            url = stringOf(a, "picture_xl");
+        }
+        // An artist without a picture gets an address with an empty hash ("…/images/artist//500x500-…").
+        if (url.empty() || url.find("/artist//") != std::string::npos) {
+            continue;
+        }
+        const double fans = numberOf(a, "nb_fan");
+        if (fans > bestFans) {
+            bestFans = fans;
+            best = std::move(url);
+        }
+    }
+    return best;
+}
+
 std::string chooseArtist(std::string_view searchJson, std::string_view name) {
     const json root = parseObject(searchJson);
     const auto list = root.find("artists");
@@ -322,6 +355,9 @@ std::optional<Summary> parseWikipediaSummary(std::string_view text) {
             s.pageUrl = stringOf(*d, "page");
         }
     }
+    if (const auto o = root.find("originalimage"); o != root.end()) {
+        s.originalWidth = static_cast<int>(numberOf(*o, "width"));
+    }
     if (const auto t = root.find("thumbnail"); t != root.end()) {
         s.imageUrl = stringOf(*t, "source");
     }
@@ -335,7 +371,8 @@ std::optional<Summary> parseWikipediaSummary(std::string_view text) {
 
 // ---- the chain ------------------------------------------------------------------------------------------------------------
 
-Fetch::Fetch(std::string name, std::string mbid, std::string lastfmKey, bool lastfmOnly) : name_(std::move(name)), lastfmKey_(std::move(lastfmKey)) {
+Fetch::Fetch(std::string name, std::string mbid, std::string lastfmKey, bool lastfmOnly, bool deezerPhoto)
+    : name_(std::move(name)), lastfmKey_(std::move(lastfmKey)), lastfmOnly_(lastfmOnly), deezerPhoto_(deezerPhoto) {
     info_.mbid = std::move(mbid);
     if (lastfmOnly) {
         step_ = lastfmKey_.empty() ? Step::Done : Step::LastFm;
@@ -357,13 +394,24 @@ std::optional<Request> Fetch::next() const {
             return Request{"wikipedia", wikipediaSummaryUrl(wikipediaTitle_), ttl};
         case Step::LastFm:
             return Request{"lastfm", lastfm::getUrl(lastfm::artistInfoParams(lastfmKey_, name_)), ttl};
+        case Step::Deezer:
+            return Request{"deezer", deezerSearchUrl(name_), ttl};
         case Step::Done:
             break;
     }
     return std::nullopt;
 }
 
-void Fetch::toLastFmOrDone() { step_ = lastfmKey_.empty() ? Step::Done : Step::LastFm; }
+void Fetch::toLastFmOrDone() {
+    if (lastfmKey_.empty()) {
+        toPhotoOrDone();
+    } else {
+        step_ = Step::LastFm;
+    }
+}
+
+// Deezer is only asked for a picture nobody else gave (and never in the Last.fm-only mode).
+void Fetch::toPhotoOrDone() { step_ = deezerPhoto_ && !lastfmOnly_ && info_.photoUrl.empty() ? Step::Deezer : Step::Done; }
 
 void Fetch::accept(std::string_view body) {
     switch (step_) {
@@ -422,9 +470,12 @@ void Fetch::accept(std::string_view body) {
             info_.sourceUrl = s->pageUrl;
             info_.license = "CC BY-SA 4.0";
             if (!s->imageUrl.empty()) {
-                info_.photoUrl = biggerThumbnail(s->imageUrl, 640);
+                // Wikimedia only serves thumbnails in fixed steps (…, 330, 500, 960, …) and refuses ones wider than the original:
+                // ask for the 500 px step when the original is at least that wide, otherwise keep the thumbnail it offered.
+                constexpr int kStep = 500;
+                info_.photoUrl = s->originalWidth >= kStep ? biggerThumbnail(s->imageUrl, kStep) : s->imageUrl;
             }
-            step_ = Step::Done;
+            toPhotoOrDone();
             break;
         }
         case Step::LastFm: {
@@ -438,15 +489,23 @@ void Fetch::accept(std::string_view body) {
                     info_.tags.assign(bio->tags.begin(), bio->tags.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(bio->tags.size(), 6)));
                 }
             }
-            step_ = Step::Done;
+            toPhotoOrDone();
             break;
         }
+        case Step::Deezer:
+            info_.photoUrl = chooseDeezerPhoto(body, name_);
+            step_ = Step::Done;
+            break;
         case Step::Done:
             break;
     }
 }
 
 void Fetch::fail(int status) {
+    if (step_ == Step::Deezer) {  // no picture is a small loss: keep the text, do not ask again at once
+        step_ = Step::Done;
+        return;
+    }
     if (status == 0 || status == 429 || status >= 500) {
         temporary_ = true;
     }
@@ -458,8 +517,9 @@ void Fetch::fail(int status) {
             toLastFmOrDone();
             break;
         case Step::LastFm:
-            step_ = Step::Done;
+            toPhotoOrDone();
             break;
+        case Step::Deezer:
         case Step::Done:
             break;
     }
